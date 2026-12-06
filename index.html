@@ -2850,9 +2850,40 @@ function airRenderCard(r) {
 }
 
 // ── Minimal markdown → HTML ───────────────────────────────────────────────────
+// Converts Markdown tables (lines starting with "|") into an HTML table.
+// The table is emitted on one line so the \n → <br> step below leaves it intact.
+function airMdTables(text) {
+  const lines = text.split('\n');
+  const out = [];
+  const isRow = l => /^\s*\|.*\|\s*$/.test(l);
+  const isSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+  const cells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  const cellCss = 'padding:4px 10px;border:1px solid var(--border);white-space:nowrap';
+  for (let i = 0; i < lines.length; i++) {
+    if (isRow(lines[i]) && i + 1 < lines.length && isSep(lines[i + 1])) {
+      const head = cells(lines[i]);
+      i += 2;
+      const body = [];
+      while (i < lines.length && isRow(lines[i])) { body.push(cells(lines[i])); i++; }
+      i--;
+      const th = head.map(c => `<th style="${cellCss};background:var(--bg);font-weight:600;text-align:left">${c}</th>`).join('');
+      const tb = body.map(r => '<tr>' + r.map((c, j) =>
+        `<td style="${cellCss};text-align:${j === 0 ? 'left' : 'right'}">${c}</td>`).join('') + '</tr>').join('');
+      out.push(`<div style="overflow-x:auto;margin:6px 0 10px"><table style="border-collapse:collapse;font-size:12px;line-height:1.6"><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`);
+    } else {
+      out.push(lines[i]);
+    }
+  }
+  return out.join('\n');
+}
+
 function airMdToHtml(md) {
-  return md
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+  const esc = md.replace(/\r\n/g, '\n')
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return airMdTables(esc)
+    .replace(/\n*(<div style="overflow-x:auto[^\n]*<\/div>)\n*/g, '\n$1\n')
+    .replace(/^# (.+)$/gm,
+      '<h2 style="font-size:16px;font-weight:700;color:var(--text);margin:4px 0 8px">$1</h2>')
     .replace(/^## (.+)$/gm,
       '<h3 style="font-size:14px;font-weight:600;color:var(--red);margin:16px 0 6px">$1</h3>')
     .replace(/^### (.+)$/gm,
