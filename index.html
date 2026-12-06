@@ -2878,30 +2878,100 @@ function airMdTables(text) {
 }
 
 function airMdToHtml(md) {
-  const esc = md.replace(/\r\n/g, '\n')
+  const esc = (md || '').replace(/\r\n/g, '\n')
     .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  return airMdTables(esc)
-    .replace(/\n*(<div style="overflow-x:auto[^\n]*<\/div>)\n*/g, '\n$1\n')
-    .replace(/^# (.+)$/gm,
-      '<h2 style="font-size:16px;font-weight:700;color:var(--text);margin:4px 0 8px">$1</h2>')
-    .replace(/^## (.+)$/gm,
-      '<h3 style="font-size:14px;font-weight:600;color:var(--red);margin:16px 0 6px">$1</h3>')
-    .replace(/^### (.+)$/gm,
-      '<h4 style="font-size:13px;font-weight:600;color:var(--red);margin:14px 0 5px">$1</h4>')
-    .replace(/^#### (.+)$/gm,
-      '<h5 style="font-size:13px;font-weight:600;color:var(--text);margin:12px 0 4px">$1</h5>')
-    .replace(/^---$/gm,
-      '<hr style="border:none;border-top:1px solid var(--border);margin:12px 0">')
+  const lines  = airMdTables(esc).split('\n');
+  const inline = t => t
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/^\* (.+)$/gm,
-      '<li style="margin-left:16px;margin-bottom:4px">$1</li>')
-    .replace(/^- (.+)$/gm,
-      '<li style="margin-left:16px;margin-bottom:4px">$1</li>')
-    .replace(/^(\d+)\. (.+)$/gm,
-      '<li style="margin-left:16px;margin-bottom:4px">$2</li>')
-    .replace(/\n\n/g, '</p><p style="margin:0 0 8px">')
-    .replace(/\n/g, '<br>')
-    .replace(/^/, '<p style="margin:0 0 8px">').replace(/$/, '</p>');
+    .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, '$1<em style="color:var(--muted)">$2</em>');
+  const P  = 'margin:0 0 10px';
+  const LI = 'margin:0 0 6px';
+  const out = [];
+  let para = [];
+  let list = null;              // { tag: 'ul'|'ol', items: [] }
+
+  const flushPara = () => {
+    if (para.length) out.push(`<p style="${P}">${para.map(inline).join('<br>')}</p>`);
+    para = [];
+  };
+  const flushList = () => {
+    if (list) {
+      const pad = list.tag === 'ol' ? 'padding-left:22px' : 'padding-left:20px';
+      out.push(`<${list.tag} style="margin:0 0 10px;${pad}">` +
+        list.items.map(t => `<li style="${LI}">${inline(t)}</li>`).join('') + `</${list.tag}>`);
+    }
+    list = null;
+  };
+  const flushAll = () => { flushPara(); flushList(); };
+  const nextNonBlank = i => { for (let j = i + 1; j < lines.length; j++) if (lines[j].trim()) return lines[j]; return ''; };
+  const bulletRe = /^\s*[-*•]\s+(.+)$/;
+  const numRe    = /^\s*\d+[.)]\s+(.+)$/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const t = line.trim();
+    let m;
+
+    if (!t) {
+      flushPara();
+      // keep a list open across blank lines if the next item continues it
+      if (list) {
+        const nx = nextNonBlank(i);
+        const same = list.tag === 'ul' ? bulletRe.test(nx) : numRe.test(nx);
+        if (!same) flushList();
+      }
+      continue;
+    }
+    if (t.startsWith('<div style="overflow-x:auto')) { flushAll(); out.push(t); continue; }
+    if ((m = t.match(/^(#{1,4})\s+(.+)$/))) {
+      flushAll();
+      const lvl = m[1].length, txt = inline(m[2]);
+      out.push(
+        lvl === 1 ? `<h2 style="font-size:16px;font-weight:700;color:var(--text);margin:4px 0 10px">${txt}</h2>` :
+        lvl === 2 ? `<h3 style="font-size:14px;font-weight:600;color:var(--red);margin:20px 0 8px">${txt}</h3>` :
+        lvl === 3 ? `<h4 style="font-size:13px;font-weight:600;color:var(--red);margin:16px 0 6px">${txt}</h4>` :
+                    `<h5 style="font-size:13px;font-weight:600;color:var(--text);margin:14px 0 6px">${txt}</h5>`);
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) {
+      flushAll();
+      out.push('<hr style="border:none;border-top:1px solid var(--border);margin:14px 0">');
+      continue;
+    }
+    // A bold-only line like "**1. 換手率：…**" acts as a sub-heading
+    if (/^\*\*[^*]+\*\*[：:]?$/.test(t)) {
+      flushAll();
+      out.push(`<p style="margin:14px 0 6px;font-weight:600">${inline(t)}</p>`);
+      continue;
+    }
+    if ((m = t.match(bulletRe))) {
+      flushPara();
+      if (!list || list.tag !== 'ul') { flushList(); list = { tag: 'ul', items: [] }; }
+      list.items.push(m[1]);
+      continue;
+    }
+    if ((m = t.match(numRe)) && (list?.tag === 'ol' || numRe.test(nextNonBlank(i)))) {
+      flushPara();
+      if (!list || list.tag !== 'ol') { flushList(); list = { tag: 'ol', items: [] }; }
+      list.items.push(m[1]);
+      continue;
+    }
+    // A plain numbered line on its own (e.g. "1. 換手率") reads as a sub-heading
+    if (numRe.test(t) && t.length <= 40 && !list) {
+      flushAll();
+      out.push(`<p style="margin:14px 0 6px;font-weight:600">${inline(t)}</p>`);
+      continue;
+    }
+    // Continuation line directly under a list item
+    if (list && lines[i - 1] && lines[i - 1].trim() && /^\s{2,}/.test(line)) {
+      list.items[list.items.length - 1] += '<br>' + t;
+      continue;
+    }
+    flushList();
+    para.push(t);
+  }
+  flushAll();
+  return out.join('');
 }
 
 // ── CSS for expand/collapse ───────────────────────────────────────────────────
