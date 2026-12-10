@@ -101,17 +101,16 @@ jobs:
 
   # ── Daily analysis (Mon–Fri 20:00 HKT) ─────────────────────────────────────
   # Depends on early-fetch (18:30 HKT) having already committed sc_top10 + ccass data.
-  # [Fix] timeout-minutes: 45 → 30. Originally sized to leave a gap before
-  #       yahoo-backfill's old 00:00 HKT run. yahoo-backfill now runs at 16:03 HKT
-  #       (see yahoo-backfill.yml Fix 6) — well before this job — so that gap no
-  #       longer matters, but 30 min remains a reasonable ceiling on its own merits.
+  # [Fix] timeout-minutes: 30 → 45. Typical runtime is ~27 min, so 30 left only
+  #       ~3 min headroom; a slow SFC fetch on 2026-12-10 pushed it over and the
+  #       job was cancelled before upload/commit. 45 is safe: daily-tv-build waits
+  #       on this job (needs: daily) and yahoo-backfill runs earlier (16:03 HKT).
   # [Fix] TV+Short per-stock build moved to daily-tv-build job (needs: daily) so it
-  #       never competes with the 30-min budget here. daily-tv-build runs after this
-  #       job completes and has its own 90-min timeout.
+  #       never competes with this job's budget. daily-tv-build has its own 90-min timeout.
   daily:
     name: Daily analysis
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     concurrency:
       group: daily
       cancel-in-progress: true
@@ -199,8 +198,8 @@ jobs:
   # the 30-min daily budget. Reads fresh turnover/short data from R2, builds
   # tv_{code5}.json per stock and uploads to R2.
   # timeout-minutes: 90 — 2280 stocks × ~1.6s ≈ 61 min + setup overhead.
-  # Safe ceiling: daily starts 12:00 UTC, daily typically finishes ~12:27,
-  # so tv-build runs ~12:27–13:30 at most. yahoo-backfill runs earlier in the
+  # Safe ceiling: daily starts 12:00 UTC, typically finishes ~12:27 (max 12:45),
+  # so tv-build runs ~12:27–14:15 at most. yahoo-backfill runs earlier in the
   # day (16:03 HKT, see yahoo-backfill.yml Fix 6) so there's no overlap either way.
   daily-tv-build:
     name: Daily TV+Short per-stock build
