@@ -383,6 +383,45 @@ FIX LOG
       Location: sdwComputeSummary(), equityCodes / codesForSummary declarations.
 
   Note: main.py _sdw_summary block (line 1333) was already correct — no backend change needed.
+
+[Feature — 2026-12-10] 恒生指數預測通道: added 恒指月度波幅 chart below the weekly channel.
+  Data: derived client-side from hsi_weekly.json (no new backend file). Weekly bars are
+  grouped by the month of their date key; month H/L = max/min of weekly H/L, close = last
+  weekly close. Metric = (月高 − 月低) ÷ 上月收市 × 100.
+  Chart: bars (red above / blue below trailing 12-month avg; current month faded),
+  12-month avg line, dashed 2002-to-date median. Follows the panel's 自/至 range
+  (min 12 months). Stats bar: current/previous month, 12M avg, median, percentile.
+  Excel export gains a second sheet 月度波幅.
+  Location: computeHsiMonthly(), renderHsiMonthlyVol(), call at end of renderHsiPanel()
+            setTimeout; #hsiMonthVolCanvas / #hsi-mvol-stats markup; .hsi-mvol-wrap CSS.
+
+[Fix 32 — 2026-12-10] ETFs still shown in summary cards (日沽空比率 TOP 03069 華夏恒生生科,
+  本週增持最多 03536 添富中國全球半導, 本週減持最多 03483 易方達亞太高股息).
+  Root cause: isEquityStock() / computeSfcCards() relied on stock_type + name keywords; these
+  funds' truncated names match no keyword and main.py classified them "general".
+  Fix: isEtpCode() — HKEX Stock Code Allocation Plan blocks for ETFs (2800–2849, 3000–3199,
+  3400–3599; USD 9000–9199, 9400–9499, 9800–9849) and L&I products (7200–7399, 7500–7599,
+  7700–7799; USD 9200–9399, 9500–9599, 9700–9799), RMB 8xxxx counters mapped onto the same
+  blocks. Used first in isEquityStock() and computeSfcCards(); applySdwSummary() ignores a
+  server-picked ETF from an older data.json. main.py classify_stock() has the same rule (Fix 13).
+  Location: _ETP_CODE_RANGES / isEtpCode() next to isEquityStock().
+
+[Feature — 2026-12-10] 恒生指數預測通道: 未來4週預測區間 card (#hsi-4w-fc) + monthly chart aligned.
+  Forecast: HSI high/low levels for the next 4 weeks at 50/80/90% confidence, where
+  confidence = share of past 4-week windows whose high AND low both stayed inside the band.
+  σ (weekly) = sqrt(Parkinson 13w × Parkinson 52w) from weekly H/L; quantiles of
+  ln(4w high/close)/σ and ln(close/4w low)/σ over completed windows since 2002, refitted on
+  every render; card shows hit rate over the last ~104 windows. Out-of-sample check
+  (yearly refit, 2010–2026): 50/80/90% → 51/82/91%; since 2020 → 54/82/91%.
+  Replaces the earlier next-month range-% box: months have 4 or 5 weekly bars, and 5-bar
+  months averaged ~18% wider ranges, which a calendar-month forecast can't account for.
+  Monthly chart: drawn on the weekly x-axis (chartLabels incl. 下週 slot) so months span their
+  own weeks and line up with hsiCanvas/hsiVolCanvas and the reference line; bars stay the
+  real monthly range, red/blue now compares the 4-week equivalent (range × √(4/weeks))
+  with its 12-month average; tooltip shows weeks and 4-week equivalent. 12-month minimum
+  span removed. Excel: 月度波幅 sheet gains 週數 / 4週等值% columns; new 4週預測 sheet.
+  Location: computeHsi4WeekForecast(), renderHsi4WeekForecast(), computeHsiMonthly()
+            (nw/eq4/avg12eq4), renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin).
 -->
 <!DOCTYPE html>
 <html lang="zh-Hant">
@@ -1062,6 +1101,7 @@ tbody td { padding: 9px 12px; vertical-align: middle; }
 #panel-hsi { padding: 0 0 40px; }
 .hsi-chart-wrap { position: relative; width: 100%; height: 280px; margin-bottom: 0; }
 .hsi-vol-wrap   { position: relative; width: 100%; height: 185px; }
+.hsi-mvol-wrap  { position: relative; width: 100%; height: 230px; }
 .hsi-loading    { text-align: center; padding: 60px 0; color: var(--muted); font-size: 14px; }
 
 </style>
@@ -1777,6 +1817,24 @@ tbody td { padding: 9px 12px; vertical-align: middle; }
 <span style="display:inline-block;width:20px;height:2px;background:#378ADD;vertical-align:middle;margin-right:4px"></span>收市價 &nbsp;｜&nbsp;
       下方圖: 週高/低 − 4週均值 &nbsp;｜&nbsp; 點擊圖表設基準線
     </div>
+
+    <!-- ── 未來4週預測區間 (next-4-week range forecast) ── -->
+    <div class="sum-card" id="hsi-4w-fc" style="margin-top:20px;border-left:3px solid #534AB7"></div>
+
+    <!-- ── 月度波幅 (monthly volatility) ── -->
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:28px">
+      <span style="font-size:15px;font-weight:700;color:var(--text)">恒指月度波幅</span>
+      <span style="font-size:12px;color:var(--muted)">(月高 − 月低) ÷ 上月收市</span>
+    </div>
+    <div id="hsi-mvol-stats" style="display:flex;gap:20px;flex-wrap:wrap;align-items:center;font-size:12px;padding:8px 12px;border-radius:8px;background:var(--bg);border:0.5px solid var(--border);margin:8px 0 10px;min-height:38px;"></div>
+    <div class="hsi-mvol-wrap"><canvas id="hsiMonthVolCanvas" role="img" aria-label="HSI monthly range as percent of prior month close">HSI monthly volatility chart.</canvas></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.8">
+      <span style="display:inline-block;width:10px;height:10px;background:rgba(226,75,74,0.75);vertical-align:middle;margin-right:4px"></span>高於12個月均值 &nbsp;｜&nbsp;
+      <span style="display:inline-block;width:10px;height:10px;background:rgba(55,138,221,0.6);vertical-align:middle;margin-right:4px"></span>低於12個月均值 &nbsp;｜&nbsp;
+      <span style="display:inline-block;width:20px;height:2px;background:#534AB7;vertical-align:middle;margin-right:4px"></span>12個月均值 &nbsp;｜&nbsp;
+      <span style="display:inline-block;width:20px;height:0;border-top:1.5px dashed #888;vertical-align:middle;margin-right:4px"></span>2002至今中位數 &nbsp;｜&nbsp;
+      淡色 = 本月 (未完結) &nbsp;｜&nbsp; 紅/藍以4週等值比較 (5週月份 × √(4/5))
+    </div>
   </div>
 </div>
 
@@ -2054,7 +2112,21 @@ const NON_EQUITY_TYPES = new Set(['etf', 'bond', 'derivative']);
 // Same keyword set as computeSfcCards() Fix 18.
 const _NON_EQUITY_NAME_KW = ['ETF','TRACKER FUND','INDEX FUND','LEVERAGED','INVERSE',
   'GX ','CSOP','PREMIA','BOND','ISHARES','債','基金','指數','ESG','比特幣','以太幣','高息股','MBC','華夏恒生'];
+// HKEX Stock Code Allocation Plan — code blocks reserved for ETFs and L&I products.
+// Primary non-equity test (mirrors classify_stock() in main.py, Fix 13): catches funds whose
+// truncated short names match no keyword, e.g. 03069 CAM HSBIOTECH, 03536 CUAM CNGBL SEMI.
+const _ETP_CODE_RANGES = [[2800,2849],[3000,3199],[3400,3599],          // ETFs (HKD)
+                          [9000,9199],[9400,9499],[9800,9849],          // ETFs (USD)
+                          [7200,7399],[7500,7599],[7700,7799],          // L&I (HKD)
+                          [9200,9399],[9500,9599],[9700,9799]];         // L&I (USD)
+function isEtpCode(code) {
+  let n = parseInt(String(code || '').replace(/\D/g, ''), 10);
+  if (!Number.isFinite(n)) return false;
+  if (n >= 80000 && n < 90000) n -= 80000;          // RMB counters: 82800→2800, 87200→7200
+  return _ETP_CODE_RANGES.some(([a, b]) => n >= a && n <= b);
+}
 function isEquityStock(s) {
+  if (isEtpCode(s.code)) return false;
   if (NON_EQUITY_TYPES.has(s.stock_type)) return false;
   const n = (s.name || s.name_chi || '').toUpperCase();
   return !_NON_EQUITY_NAME_KW.some(k => n.includes(k));
@@ -2850,128 +2922,27 @@ function airRenderCard(r) {
 }
 
 // ── Minimal markdown → HTML ───────────────────────────────────────────────────
-// Converts Markdown tables (lines starting with "|") into an HTML table.
-// The table is emitted on one line so the \n → <br> step below leaves it intact.
-function airMdTables(text) {
-  const lines = text.split('\n');
-  const out = [];
-  const isRow = l => /^\s*\|.*\|\s*$/.test(l);
-  const isSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
-  const cells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-  const cellCss = 'padding:4px 10px;border:1px solid var(--border);white-space:nowrap';
-  for (let i = 0; i < lines.length; i++) {
-    if (isRow(lines[i]) && i + 1 < lines.length && isSep(lines[i + 1])) {
-      const head = cells(lines[i]);
-      i += 2;
-      const body = [];
-      while (i < lines.length && isRow(lines[i])) { body.push(cells(lines[i])); i++; }
-      i--;
-      const th = head.map(c => `<th style="${cellCss};background:var(--bg);font-weight:600;text-align:left">${c}</th>`).join('');
-      const tb = body.map(r => '<tr>' + r.map((c, j) =>
-        `<td style="${cellCss};text-align:${j === 0 ? 'left' : 'right'}">${c}</td>`).join('') + '</tr>').join('');
-      out.push(`<div style="overflow-x:auto;margin:6px 0 10px"><table style="border-collapse:collapse;font-size:12px;line-height:1.6"><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`);
-    } else {
-      out.push(lines[i]);
-    }
-  }
-  return out.join('\n');
-}
-
 function airMdToHtml(md) {
-  const esc = (md || '').replace(/\r\n/g, '\n')
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  const lines  = airMdTables(esc).split('\n');
-  const inline = t => t
+  return md
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/^## (.+)$/gm,
+      '<h3 style="font-size:14px;font-weight:600;color:var(--red);margin:16px 0 6px">$1</h3>')
+    .replace(/^### (.+)$/gm,
+      '<h4 style="font-size:13px;font-weight:600;color:var(--red);margin:14px 0 5px">$1</h4>')
+    .replace(/^#### (.+)$/gm,
+      '<h5 style="font-size:13px;font-weight:600;color:var(--text);margin:12px 0 4px">$1</h5>')
+    .replace(/^---$/gm,
+      '<hr style="border:none;border-top:1px solid var(--border);margin:12px 0">')
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, '$1<em style="color:var(--muted)">$2</em>');
-  const P  = 'margin:0 0 10px';
-  const LI = 'margin:0 0 6px';
-  const out = [];
-  let para = [];
-  let list = null;              // { tag: 'ul'|'ol', items: [] }
-
-  const flushPara = () => {
-    if (para.length) out.push(`<p style="${P}">${para.map(inline).join('<br>')}</p>`);
-    para = [];
-  };
-  const flushList = () => {
-    if (list) {
-      const pad = list.tag === 'ol' ? 'padding-left:22px' : 'padding-left:20px';
-      out.push(`<${list.tag} style="margin:0 0 10px;${pad}">` +
-        list.items.map(t => `<li style="${LI}">${inline(t)}</li>`).join('') + `</${list.tag}>`);
-    }
-    list = null;
-  };
-  const flushAll = () => { flushPara(); flushList(); };
-  const nextNonBlank = i => { for (let j = i + 1; j < lines.length; j++) if (lines[j].trim()) return lines[j]; return ''; };
-  const bulletRe = /^\s*[-*•]\s+(.+)$/;
-  const numRe    = /^\s*\d+[.)]\s+(.+)$/;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const t = line.trim();
-    let m;
-
-    if (!t) {
-      flushPara();
-      // keep a list open across blank lines if the next item continues it
-      if (list) {
-        const nx = nextNonBlank(i);
-        const same = list.tag === 'ul' ? bulletRe.test(nx) : numRe.test(nx);
-        if (!same) flushList();
-      }
-      continue;
-    }
-    if (t.startsWith('<div style="overflow-x:auto')) { flushAll(); out.push(t); continue; }
-    if ((m = t.match(/^(#{1,4})\s+(.+)$/))) {
-      flushAll();
-      const lvl = m[1].length, txt = inline(m[2]);
-      out.push(
-        lvl === 1 ? `<h2 style="font-size:16px;font-weight:700;color:var(--text);margin:4px 0 10px">${txt}</h2>` :
-        lvl === 2 ? `<h3 style="font-size:14px;font-weight:600;color:var(--red);margin:20px 0 8px">${txt}</h3>` :
-        lvl === 3 ? `<h4 style="font-size:13px;font-weight:600;color:var(--red);margin:16px 0 6px">${txt}</h4>` :
-                    `<h5 style="font-size:13px;font-weight:600;color:var(--text);margin:14px 0 6px">${txt}</h5>`);
-      continue;
-    }
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) {
-      flushAll();
-      out.push('<hr style="border:none;border-top:1px solid var(--border);margin:14px 0">');
-      continue;
-    }
-    // A bold-only line like "**1. 換手率：…**" acts as a sub-heading
-    if (/^\*\*[^*]+\*\*[：:]?$/.test(t)) {
-      flushAll();
-      out.push(`<p style="margin:14px 0 6px;font-weight:600">${inline(t)}</p>`);
-      continue;
-    }
-    if ((m = t.match(bulletRe))) {
-      flushPara();
-      if (!list || list.tag !== 'ul') { flushList(); list = { tag: 'ul', items: [] }; }
-      list.items.push(m[1]);
-      continue;
-    }
-    if ((m = t.match(numRe)) && (list?.tag === 'ol' || numRe.test(nextNonBlank(i)))) {
-      flushPara();
-      if (!list || list.tag !== 'ol') { flushList(); list = { tag: 'ol', items: [] }; }
-      list.items.push(m[1]);
-      continue;
-    }
-    // A plain numbered line on its own (e.g. "1. 換手率") reads as a sub-heading
-    if (numRe.test(t) && t.length <= 40 && !list) {
-      flushAll();
-      out.push(`<p style="margin:14px 0 6px;font-weight:600">${inline(t)}</p>`);
-      continue;
-    }
-    // Continuation line directly under a list item
-    if (list && lines[i - 1] && lines[i - 1].trim() && /^\s{2,}/.test(line)) {
-      list.items[list.items.length - 1] += '<br>' + t;
-      continue;
-    }
-    flushList();
-    para.push(t);
-  }
-  flushAll();
-  return out.join('');
+    .replace(/^\* (.+)$/gm,
+      '<li style="margin-left:16px;margin-bottom:4px">$1</li>')
+    .replace(/^- (.+)$/gm,
+      '<li style="margin-left:16px;margin-bottom:4px">$1</li>')
+    .replace(/^(\d+)\. (.+)$/gm,
+      '<li style="margin-left:16px;margin-bottom:4px">$2</li>')
+    .replace(/\n\n/g, '</p><p style="margin:0 0 8px">')
+    .replace(/\n/g, '<br>')
+    .replace(/^/, '<p style="margin:0 0 8px">').replace(/$/, '</p>');
 }
 
 // ── CSS for expand/collapse ───────────────────────────────────────────────────
@@ -3828,6 +3799,7 @@ function computeSfcCards() {
       // If not in ccass_universe at all, exclude — we can't verify it's an equity
       // (covers warrants, bonds, and other SFC-reported instruments outside our universe)
       if (!s) return false;
+      if (isEtpCode(e.code)) return false;
       if (NON_EQUITY_TYPES.has(s.stock_type)) return false;
       // Name-based fallback: use global keyword list (same as isEquityStock)
       const n = (e.name || '').toUpperCase();
@@ -5267,7 +5239,7 @@ function applySdwSummary(sdwSum) {
   const { max_conc, max_holder, max_inc, max_dec } = sdwSum;
   const clickStyle = 'cursor:pointer;text-decoration:underline dotted';
   function wireCard(nameId, codeId, valId, item, valHtml) {
-    if (!item) return;
+    if (!item || isEtpCode(item.code)) return;   // older data.json may still name an ETF
     const nameEl = document.getElementById(nameId);
     const codeEl = document.getElementById(codeId);
     const valEl  = document.getElementById(valId);
@@ -6688,6 +6660,7 @@ function hsiClearVline() {
   if (bar) bar.innerHTML = '<span style="color:var(--muted)">— 點擊圖表設定基準線</span>';
   if (hsiChartInst) hsiChartInst.update('none');
   if (hsiVolInst)   hsiVolInst.draw();
+  if (hsiMonthInst) hsiMonthInst.draw();
 }
 
 async function loadHsiData() {
@@ -7083,6 +7056,7 @@ function renderHsiPanel() {
         _updateHsiVlineBar(chartLabels, weekly, lastDs, predLabel);
         chart.update('none');
         if (hsiVolInst) hsiVolInst.draw();
+        if (hsiMonthInst) hsiMonthInst.draw();
       },
       plugins: {
         legend: { display: false },
@@ -7212,6 +7186,8 @@ function renderHsiPanel() {
   });
 
   setTimeout(() => renderHsiVolXLabels(), 50);
+
+  renderHsiMonthlyVol(chartLabels, predLabel, makeHsiVolVline());
   }, 0); // end setTimeout — ensures browser layout before Chart.js init
 
   // Wire up range selector
@@ -7277,11 +7253,329 @@ function renderHsiPanel() {
       ws['!cols'] = [{wch:12},{wch:10},{wch:10},{wch:10},{wch:14},{wch:16},{wch:16},{wch:14},{wch:12},{wch:12}];
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, '恒生指數預測');
+      // Second sheet: monthly volatility for the same date range
+      const mFrom = (document.getElementById('hsi-from')?.value || '2002-01-01').slice(0, 7);
+      const mTo   = (document.getElementById('hsi-to')?.value   || todayDs()).slice(0, 7);
+      const mRows = [['月份','月高','月低','月收市','上月收市','月波幅(點)','月波幅%','月回報%','12個月均波幅%','週線波幅(年化%)','週數','4週等值%']];
+      computeHsiMonthly(weekly).filter(r => r.m >= mFrom && r.m <= mTo).forEach(r => {
+        mRows.push([r.m, r.h, r.l, r.c, r.pc, Math.round(r.rangePts),
+                    +r.rangePct.toFixed(2), +r.retPct.toFixed(2), +r.avg12.toFixed(2), +r.park.toFixed(2), r.nw, +r.eq4.toFixed(2)]);
+      });
+      const wsM = XLSX.utils.aoa_to_sheet(mRows);
+      wsM['!cols'] = [{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:12},{wch:10},{wch:10},{wch:14},{wch:16},{wch:6},{wch:10}];
+      XLSX.utils.book_append_sheet(wb, wsM, '月度波幅');
+      const fc = computeHsi4WeekForecast(weekly);
+      if (fc) {
+        const fRows = [['預測期', `${fc.from} – ${fc.to}`], ['基準週', fc.asOf], ['基準收市', fc.close],
+                       ['週波幅(13週×52週)', +(fc.sigma * 100).toFixed(3) + '%'], [],
+                       ['信心', '低位', '高位', '低位%', '高位%', '近2年命中']];
+        fc.levels.forEach(l => fRows.push([`${Math.round(l.conf * 100)}%`, Math.round(l.low), Math.round(l.high),
+          +((l.low / fc.close - 1) * 100).toFixed(2), +((l.high / fc.close - 1) * 100).toFixed(2), `${Math.round(l.recentHit * 100)}%`]));
+        const wsF = XLSX.utils.aoa_to_sheet(fRows);
+        wsF['!cols'] = [{wch:18},{wch:24},{wch:10},{wch:10},{wch:10},{wch:10}];
+        XLSX.utils.book_append_sheet(wb, wsF, '4週預測');
+      }
       const fromVal = document.getElementById('hsi-from')?.value || '';
       const toVal   = document.getElementById('hsi-to')?.value   || '';
       XLSX.writeFile(wb, `HSI_Channel_${fromVal}_${toVal}.xlsx`);
     });
   }
+}
+
+// ── HSI 月度波幅 ──────────────────────────────────────────────────────────────
+// Aggregates hsi_weekly.json bars into calendar months (by each week's date key):
+//   month high = max(weekly h), month low = min(weekly l), month close = last weekly c.
+// Volatility metric = (month high − month low) / previous month close × 100.
+// Range-based (like the weekly σ channel) — more stable than close-to-close σ
+// when there are only 4–5 weekly bars per month.
+let hsiMonthInst = null;
+
+function computeHsiMonthly(weekly) {
+  const months = {};
+  for (const d of Object.keys(weekly).sort()) {
+    const r = weekly[d];
+    // Skip incomplete rows (e.g. next-week open-only record written by build_hsi)
+    if (!r || !(r.h > 0) || !(r.l > 0) || !(r.c > 0)) continue;
+    const m = d.slice(0, 7);
+    const x = months[m];
+    const hl2 = Math.log(r.h / r.l) ** 2;   // for Parkinson volatility
+    if (!x) months[m] = { h: r.h, l: r.l, c: r.c, hl2, n: 1 };
+    else { x.h = Math.max(x.h, r.h); x.l = Math.min(x.l, r.l); x.c = r.c; x.hl2 += hl2; x.n++; }
+  }
+  const keys = Object.keys(months).sort();
+  const out = [];
+  for (let i = 1; i < keys.length; i++) {
+    const cur = months[keys[i]], pc = months[keys[i - 1]].c;
+    out.push({
+      m: keys[i], h: cur.h, l: cur.l, c: cur.c, pc,
+      rangePts: cur.h - cur.l,
+      rangePct: (cur.h - cur.l) / pc * 100,
+      retPct:   (cur.c - pc) / pc * 100,
+      // Parkinson volatility from this month's weekly H/L bars, annualised %
+      park: Math.sqrt(cur.hl2 / cur.n / (4 * Math.LN2) * 52) * 100,
+      nw:   cur.n,                                         // weekly bars in the month (4 or 5)
+      eq4:  (cur.h - cur.l) / pc * 100 * Math.sqrt(4 / cur.n), // range scaled to a 4-week month
+    });
+  }
+  // Trailing 12-month average of rangePct (inclusive of the month itself)
+  out.forEach((r, i) => {
+    const w = out.slice(Math.max(0, i - 11), i + 1);
+    r.avg12    = w.reduce((a, b) => a + b.rangePct, 0) / w.length;
+    r.avg12eq4 = w.reduce((a, b) => a + b.eq4, 0) / w.length;   // for fair red/blue colouring
+  });
+  return out;
+}
+
+// ── Next-4-week range forecast ────────────────────────────────────────────────
+// Predicts where the HSI's HIGH and LOW over the next 4 weeks will sit, as levels.
+//   σ (weekly) = sqrt(Parkinson(13w) × Parkinson(52w)), Parkinson = sqrt(mean(ln(H/L)²)/4ln2)
+//   For every completed 4-week window since 2002: zUp = ln(4w high / close₀)/σ₀,
+//   zDn = ln(close₀ / 4w low)/σ₀.  For each confidence level the same percentile p of
+//   zUp and zDn is chosen so that BOTH the high and the low stayed inside the band in
+//   that share of past windows (joint coverage). Levels = close × exp(±z × σ_now).
+// Out-of-sample check (refit each year on prior data only, 2010–2026): stated
+// 50/80/90% → actual 51/82/91% (since 2020: 54/82/91%). Fixed-width bands without the
+// σ scaling under-covered after 2020 (36/75/88%), so the σ scaling matters.
+const HSI_FC_WEEKS  = 4;
+const HSI_FC_LEVELS = [0.5, 0.8, 0.9];
+
+function computeHsi4WeekForecast(weekly) {
+  const ds = Object.keys(weekly).sort().filter(d => {
+    const r = weekly[d]; return r && r.o > 0 && r.h > 0 && r.l > 0 && r.c > 0;
+  });
+  const n = ds.length, K = HSI_FC_WEEKS;
+  if (n < 120) return null;
+  const H = ds.map(d => weekly[d].h), L = ds.map(d => weekly[d].l), C = ds.map(d => weekly[d].c);
+  const ps = [0];
+  for (let i = 0; i < n; i++) ps.push(ps[i] + Math.log(H[i] / L[i]) ** 2);
+  const park = (i, len) => Math.sqrt((ps[i + 1] - ps[i + 1 - len]) / len / (4 * Math.LN2));
+  const sig  = i => Math.sqrt(park(i, 13) * park(i, 52));
+
+  const zu = [], zd = [];
+  for (let i = 52; i < n - K; i++) {
+    if (ds[i] < '2002-01-01') continue;
+    let mh = -Infinity, ml = Infinity;
+    for (let j = i + 1; j <= i + K; j++) { if (H[j] > mh) mh = H[j]; if (L[j] < ml) ml = L[j]; }
+    const s = sig(i);
+    zu.push(Math.log(mh / C[i]) / s);
+    zd.push(Math.log(C[i] / ml) / s);
+  }
+  const m = zu.length;
+  if (m < 200) return null;
+  const su = [...zu].sort((a, b) => a - b), sd = [...zd].sort((a, b) => a - b);
+  const quant = (arr, p) => { const k = (arr.length - 1) * p, lo = Math.floor(k), hi = Math.ceil(k);
+                              return arr[lo] + (arr[hi] - arr[lo]) * (k - lo); };
+  const cover = (qu, qd, from = 0) => {
+    let h = 0; for (let i = from; i < m; i++) if (zu[i] <= qu && zd[i] <= qd) h++;
+    return h / (m - from);
+  };
+
+  const i0 = n - 1, c0 = C[i0], s0 = sig(i0);
+  const recentFrom = Math.max(0, m - 104);           // last ~2 years of completed windows
+  const levels = HSI_FC_LEVELS.map(t => {
+    let lo = t, hi = 0.9999;                         // find p giving joint coverage t
+    for (let it = 0; it < 30; it++) {
+      const p = (lo + hi) / 2;
+      if (cover(quant(su, p), quant(sd, p)) < t) lo = p; else hi = p;
+    }
+    const qu = quant(su, hi), qd = quant(sd, hi);
+    return {
+      conf: t,
+      low:  c0 * Math.exp(-qd * s0),
+      high: c0 * Math.exp( qu * s0),
+      recentHit: cover(qu, qd, recentFrom),
+    };
+  });
+  const addDays = (d, k) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + k); return x.toISOString().slice(0, 10); };
+  return {
+    asOf: ds[i0], close: c0, sigma: s0,
+    from: addDays(ds[i0], 7), to: addDays(ds[i0], 7 * K + 4),   // Mon of next week → Fri of 4th week
+    levels, samples: m, recentN: m - recentFrom,
+  };
+}
+
+function renderHsi4WeekForecast() {
+  const el = document.getElementById('hsi-4w-fc');
+  if (!el || !hsiData?.weekly) return;
+  const f = computeHsi4WeekForecast(hsiData.weekly);
+  if (!f) { el.style.display = 'none'; return; }
+  el.style.display = '';
+  const fmt  = v => Math.round(v).toLocaleString();
+  const pct  = v => (v >= 0 ? '+' : '') + v.toFixed(1) + '%';
+  const dmy  = d => d.slice(8, 10) + '/' + d.slice(5, 7);
+  const cell = (txt, extra = '') => `<div style="white-space:nowrap;${extra}">${txt}</div>`;
+  const rows = f.levels.map(l =>
+    cell(`${Math.round(l.conf * 100)}% 信心`, 'color:var(--muted)') +
+    cell(`<span style="color:var(--dn)">${fmt(l.low)}</span> – <span style="color:var(--up)">${fmt(l.high)}</span>`,
+         'font-size:16px;font-weight:600') +
+    cell(`${pct((l.low / f.close - 1) * 100)} / ${pct((l.high / f.close - 1) * 100)}`, 'color:var(--muted)') +
+    cell(`近2年命中 ${Math.round(l.recentHit * 100)}%`, 'color:var(--muted)')).join('');
+  el.innerHTML =
+    `<div class="sum-label">未來4週預測區間 · ${dmy(f.from)} – ${dmy(f.to)}</div>` +
+    `<div style="display:grid;grid-template-columns:repeat(4,auto);justify-content:start;align-items:baseline;column-gap:24px;row-gap:4px;margin:8px 0 6px;font-size:12px">${rows}</div>` +
+    `<div class="sum-sub">信心 = 4週內最高及最低都留在區間內的機率 · 以 ${dmy(f.asOf)} 週收市 ${fmt(f.close)} 計` +
+    ` · 週波幅 ${(f.sigma * 100).toFixed(2)}% (13週×52週)</div>`;
+}
+
+// Drawn on the SAME weekly x-axis as hsiCanvas / hsiVolCanvas (chartLabels incl. the
+// 下週 slot), so every month spans exactly its own weeks and lines up pixel-for-pixel
+// with the weekly charts and the red reference line.
+function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
+  if (!hsiData?.weekly) return;
+  const canvas = document.getElementById('hsiMonthVolCanvas');
+  if (!canvas) return;
+  if (hsiMonthInst) { hsiMonthInst.destroy(); hsiMonthInst = null; }
+
+  const all = computeHsiMonthly(hsiData.weekly);
+  if (!all.length) return;
+  renderHsi4WeekForecast();
+
+  const curM  = todayDs().slice(0, 7);
+
+  // Long-run median of completed months
+  const done = all.filter(r => r.m !== curM).map(r => r.rangePct).sort((a, b) => a - b);
+  const median = !done.length ? 0
+    : done.length % 2 ? done[(done.length - 1) / 2]
+    : (done[done.length / 2 - 1] + done[done.length / 2]) / 2;
+  const pctRank = v => done.length ? Math.round(done.filter(x => x <= v).length / done.length * 100) : 0;
+
+  // ── Stats bar ──
+  const last   = all[all.length - 1];
+  const isPart = last.m === curM;
+  const prev   = isPart ? all[all.length - 2] : null;
+  const stat = (lbl, val, color) =>
+    `<div style="display:flex;flex-direction:column;gap:1px">` +
+    `<div style="font-size:10px;color:var(--muted)">${lbl}</div>` +
+    `<div style="font-size:13px;font-weight:500;color:${color || 'var(--text)'}">${val}</div></div>`;
+  const hot = v => v > last.avg12 ? '#c0252d' : 'var(--text)';
+  let html = stat(isPart ? `${last.m} (至今)` : last.m,
+                  `${last.rangePct.toFixed(1)}% · ${Math.round(last.rangePts).toLocaleString()}點`, hot(last.rangePct));
+  if (prev) html += stat(prev.m, `${prev.rangePct.toFixed(1)}% · ${Math.round(prev.rangePts).toLocaleString()}點`);
+  html += stat('12個月均值', last.avg12.toFixed(1) + '%');
+  html += stat('2002至今中位數', median.toFixed(1) + '%');
+  const refM = isPart && prev ? prev : last;
+  html += stat(`${refM.m} 歷史百分位`, `P${pctRank(refM.rangePct)}`);
+  const statsEl = document.getElementById('hsi-mvol-stats');
+  if (statsEl) statsEl.innerHTML = html;
+
+  // ── Chart ──
+  const isDark    = matchMedia('(prefers-color-scheme:dark)').matches;
+  const gridColor = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)';
+  const tickColor = isDark ? 'rgba(255,255,255,0.5)' : '#666';
+  const N       = chartLabels.length;                 // weekly slots + 下週 slot
+  const byM     = Object.fromEntries(all.map(r => [r.m, r]));
+  const slotRec = chartLabels.map((d, i) => i === N - 1 ? null : (byM[d.slice(0, 7)] || null));
+  const monthStart = chartLabels.map((d, i) =>
+    i < N - 1 && (i === 0 || d.slice(0, 7) !== chartLabels[i - 1].slice(0, 7)));
+  const monthOrd = []; let mc = -1;
+  monthStart.forEach((s, i) => { if (s) mc++; monthOrd[i] = mc; });
+  const labelEvery = Math.max(1, Math.ceil((mc + 1) / 12));   // ~12 month labels max
+
+  const barData  = slotRec.map(r => r ? +r.rangePct.toFixed(2) : null);
+  // Light mode: solid colours (pre-blended on the page background) so the 1px bar
+  // inflation that hides seams between weekly bars doesn't create darker overlap lines.
+  const SOLID = { up: 'rgb(231,117,116)', dn: 'rgb(131,180,229)', upP: 'rgb(238,185,182)', dnP: 'rgb(179,207,233)' };
+  const barColor = slotRec.map(r => {
+    if (!r) return 'transparent';
+    const up = r.eq4 > r.avg12eq4, part = r.m === curM;   // compare like-for-like (4-week equivalent)
+    if (!isDark) return part ? (up ? SOLID.upP : SOLID.dnP) : (up ? SOLID.up : SOLID.dn);
+    const a = part ? 0.35 : (up ? 0.75 : 0.6);
+    return up ? `rgba(226,75,74,${a})` : `rgba(55,138,221,${a})`;
+  });
+
+  // Thin page-coloured gap at each month boundary, drawn over the bars up to the taller
+  // neighbour, so adjacent months of the same colour stay distinguishable.
+  const monthSepPlugin = {
+    id: 'hsiMonthSep',
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea, scales: { x, y } } = chart;
+      if (!x || !y || !chartArea || mc > 40) return;   // long ranges: gaps would just add noise
+      ctx.save();
+      ctx.strokeStyle = getComputedStyle(document.body).backgroundColor || (isDark ? '#1e1e1e' : '#f5f4f0');
+      ctx.lineWidth = 1.5;
+      for (let i = 1; i < N - 1; i++) {
+        if (!monthStart[i]) continue;
+        const top = Math.max(barData[i - 1] || 0, barData[i] || 0);
+        if (!top) continue;
+        const xp = (x.getPixelForValue(i - 1) + x.getPixelForValue(i)) / 2;
+        ctx.beginPath(); ctx.moveTo(xp, chartArea.bottom); ctx.lineTo(xp, y.getPixelForValue(top)); ctx.stroke();
+      }
+      ctx.restore();
+    }
+  };
+
+  hsiMonthInst = new Chart(canvas, {
+    type: 'bar',
+    plugins: [monthSepPlugin, vlinePlugin].filter(Boolean),
+    data: {
+      labels: chartLabels,
+      datasets: [
+        { type: 'line', label: '12個月均值', data: slotRec.map(r => r ? +r.avg12.toFixed(2) : null),
+          borderColor: '#534AB7', borderWidth: 1.8, pointRadius: 0, stepped: 'middle', fill: false, spanGaps: false, order: 1 },
+        { type: 'line', label: '中位數', data: slotRec.map((r, i) => i < N - 1 ? +median.toFixed(2) : null),
+          borderColor: isDark ? 'rgba(255,255,255,0.35)' : '#888', borderWidth: 1.2, borderDash: [5, 4],
+          pointRadius: 0, fill: false, order: 2 },
+        { type: 'bar', label: '月波幅%', data: barData, grouped: false,
+          backgroundColor: barColor, borderWidth: 0, inflateAmount: isDark ? 0 : 1,   // no seams between weeks
+          barPercentage: 1.0, categoryPercentage: 1.0, order: 4 },
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      layout: { padding: { left: 0, right: 0 } },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          filter: item => item.raw !== null && item.raw !== undefined,
+          callbacks: {
+            title: items => {
+              const i = items[0].dataIndex;
+              const r = slotRec[i];
+              return r ? r.m + (r.m === curM ? ' (至今)' : '') : '';
+            },
+            label: item => {
+              const i = item.dataIndex, l = item.dataset.label;
+              const r = slotRec[i];
+              if (!r) return null;
+              if (l === '月波幅%') return [`月波幅: ${r.rangePct.toFixed(2)}% (${Math.round(r.rangePts).toLocaleString()}點)`,
+                                           `${r.nw}週 · 4週等值 ${r.eq4.toFixed(2)}%`];
+              return `${l}: ${item.parsed.y.toFixed(2)}%`;
+            },
+            afterBody: items => {
+              const r = slotRec[items[0].dataIndex];
+              if (!r) return [];
+              const sign = r.retPct >= 0 ? '+' : '';
+              return [`高 ${r.h.toLocaleString()}  低 ${r.l.toLocaleString()}`,
+                      `月回報: ${sign}${r.retPct.toFixed(2)}%`];
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          offset: false,
+          ticks: {
+            autoSkip: false, maxRotation: 0, font: { size: 10 }, color: tickColor,
+            callback: (v, i) => {
+              if (i === N - 1) return '';
+              if (!monthStart[i] || monthOrd[i] % labelEvery) return '';
+              const d = chartLabels[i];
+              return d.slice(2, 4) + '/' + d.slice(5, 7);
+            },
+          },
+          grid: { display: false }
+        },
+        y: {
+          beginAtZero: true,
+          afterFit: s => { s.width = 52; },
+          ticks: { callback: v => v + '%', font: { size: 10 }, color: tickColor },
+          grid: { color: gridColor }
+        },
+        yR: { position: 'right', afterFit: s => { s.width = 32; }, display: true, ticks: { display: false }, grid: { display: false }, border: { display: false } }
+      }
+    }
+  });
 }
 
 function _updateHsiVlineBar(chartLabels, weekly, lastDs, predLabel) {

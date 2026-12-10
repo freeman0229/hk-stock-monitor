@@ -60,6 +60,16 @@
 #   Fix: added _sync_turnover_from_r2() — called at the start of run_analysis() step 1,
 #   it pulls the current year's turnover_{YYYY}.json from R2 before the library is read.
 #   Always overwrites local copy to guarantee freshness. Read-only — never writes to R2.
+#
+# [Fix 13 — 2026-12-10] ETFs still reaching summary cards (日沽空比率 TOP, 本週增持/減持最多):
+#   e.g. 03069 CAM HSBIOTECH, 03536 CUAM CNGBL SEMI, 03483 EFUND APAC HD — truncated short
+#   names with no keyword match and not in _ETF_CODES, so classify_stock() returned "general".
+#   Fix: classify_stock() now checks the HKEX Stock Code Allocation Plan blocks first
+#   (ETFs 2800–2849, 3000–3199, 3400–3599, USD 9000–9199/9400–9499/9800–9849; L&I
+#   7200–7399/7500–7599/7700–7799, USD 9200–9399/9500–9599/9700–9799; RMB 8xxxx counters
+#   map onto the same blocks). Bond/money-market checks still run first. Code and keyword
+#   lists are kept as a fallback for funds outside these blocks. _sdw_summary and the
+#   stock_type in data.json pick this up on the next run.
 # ──────────────────────────────────────────────────────────────────────────────
 
 import json
@@ -534,10 +544,34 @@ _BOND_NAME_KW = ("BOND ETF", "GOLD ETF", "MONEY MARKET ETF",
                  "CASH FUND",
                  "債券", "債基", "亞投債", "國債")
 
+# HKEX Stock Code Allocation Plan — code blocks reserved for exchange-traded products.
+# Primary ETF/L&I test: works for every listing regardless of its (often truncated)
+# short name, so new funds like 03069 CAM HSBIOTECH / 03536 CUAM CNGBL SEMI /
+# 03483 EFUND APAC HD no longer slip through the keyword lists.
+_ETF_CODE_RANGES = ((2800, 2849), (3000, 3199), (3400, 3599),            # HKD counters
+                    (9000, 9199), (9400, 9499), (9800, 9849))            # USD counters
+_LI_CODE_RANGES  = ((7200, 7399), (7500, 7599), (7700, 7799),            # HKD counters
+                    (9200, 9399), (9500, 9599), (9700, 9799))            # USD counters
+
+def _code_base(code: str) -> int | None:
+    """Numeric code with RMB-counter offset removed (82800→2800, 87200→7200)."""
+    try:
+        n = int(code)
+    except (TypeError, ValueError):
+        return None
+    return n - 80000 if 80000 <= n < 90000 else n
+
+def _in_ranges(code: str, ranges) -> bool:
+    n = _code_base(code)
+    return n is not None and any(a <= n <= b for a, b in ranges)
+
 def classify_stock(code: str, name: str) -> str:
     n = name.upper()
     # Non-equity checks FIRST — take priority over stock_ref
+    # Bond/money-market checks stay first so bond ETFs inside the ETF blocks keep "bond".
     if code in _BOND_CODES or any(k in n for k in _BOND_NAME_KW): return "bond"
+    if _in_ranges(code, _LI_CODE_RANGES):                           return "derivative"
+    if _in_ranges(code, _ETF_CODE_RANGES):                          return "etf"
     if code in _DERIV_CODES or any(k in n for k in _DERIV_NAME_KW): return "derivative"
     if code in _ETF_CODES or any(k in n for k in _ETF_NAME_KW):   return "etf"
     # Also treat any 04xxx code as bond (HK retail/govt bonds)
