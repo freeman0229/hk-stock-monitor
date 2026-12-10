@@ -404,6 +404,10 @@ FIX LOG
   7700–7799; USD 9200–9399, 9500–9599, 9700–9799), RMB 8xxxx counters mapped onto the same
   blocks. Used first in isEquityStock() and computeSfcCards(); applySdwSummary() ignores a
   server-picked ETF from an older data.json. main.py classify_stock() has the same rule (Fix 13).
+  Follow-up: skipping the server pick left 本週增持最多 / 本週減持最多 / 持倉最集中 blank until
+  main.py re-ran. applySdwSummary() now falls back to the best equity in allStocks
+  (top10_pct_delta max/min, concentration max). 最大單一持倉 has no per-stock fallback in
+  data.json; it is filled by sdwComputeSummary() when the 大戶持倉 panel loads.
   Location: _ETP_CODE_RANGES / isEtpCode() next to isEquityStock().
 
 [Feature — 2026-12-10] 恒生指數預測通道: 未來4週預測區間 card (#hsi-4w-fc) + monthly chart aligned.
@@ -5236,7 +5240,27 @@ function sdwComputeSummary() {
 // ── Pre-computed SDW summary from data.json (avoids client-side all-stock scan) ──
 function applySdwSummary(sdwSum) {
   if (!sdwSum) return;
-  const { max_conc, max_holder, max_inc, max_dec } = sdwSum;
+  let { max_conc, max_holder, max_inc, max_dec } = sdwSum;
+  // Fallback when the server pick is an ETF/L&I product (data.json written before main.py
+  // Fix 13) or missing: pick the best equity from allStocks' own SDW fields so the card
+  // isn't left blank. Same measures as main.py: top10_pct_delta (pp) and top-5 concentration.
+  const eqStocks = allStocks.filter(s => isEquityStock(s));
+  const stockName = s => s.name_chi || s.name || s.code;
+  const bad = it => !it || isEtpCode(it.code);
+  if (bad(max_inc)) {
+    const s = eqStocks.filter(s => s.top10_pct_delta > 0).sort((a, b) => b.top10_pct_delta - a.top10_pct_delta)[0];
+    max_inc = s ? { code: s.code, name: stockName(s), delta: s.top10_pct_delta } : null;
+  }
+  if (bad(max_dec)) {
+    const s = eqStocks.filter(s => s.top10_pct_delta < 0).sort((a, b) => a.top10_pct_delta - b.top10_pct_delta)[0];
+    max_dec = s ? { code: s.code, name: stockName(s), delta: s.top10_pct_delta } : null;
+  }
+  if (bad(max_conc)) {
+    const s = eqStocks.filter(s => s.concentration > 0).sort((a, b) => b.concentration - a.concentration)[0];
+    max_conc = s ? { code: s.code, name: stockName(s), conc: s.concentration } : null;
+  }
+  // 最大單一持倉 needs per-holder data that data.json doesn't carry per stock; if the server
+  // picked an ETF it's skipped here and sdwComputeSummary() fills it once the panel loads.
   const clickStyle = 'cursor:pointer;text-decoration:underline dotted';
   function wireCard(nameId, codeId, valId, item, valHtml) {
     if (!item || isEtpCode(item.code)) return;   // older data.json may still name an ETF
