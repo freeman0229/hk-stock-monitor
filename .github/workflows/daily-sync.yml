@@ -9,7 +9,9 @@ on:
                               # before trusting this long-term.
     - cron: '0 12 * * 1-5'   # 12:00 UTC / 20:00 HKT (Mon–Fri)
     - cron: '0 6 * * 6'    # 06:00 UTC / 14:00 HKT (Saturday) — SDW weekly (self-retries internally)
-    - cron: '0 2 * * 6'       # 02:00 UTC / 10:00 HKT (Saturday)
+    - cron: '0 2 * * 6'       # 02:00 UTC / 10:00 HKT (Saturday)  — SFC weekly
+    - cron: '20 4 * * 6'      # 04:20 UTC / 12:20 HKT (Saturday)  — DI weekly. Moved from 02:00: it shared
+                              # that trigger with sfc-weekly and both git-pushed at once (one push rejected).
     - cron: '0 3 * * 6'       # 03:00 UTC / 11:00 HKT (Saturday)  — HSI weekly update
     - cron: '0 8 * * 6'       # 08:00 UTC / 16:00 HKT (Saturday)  — SFC weekly retry (catches late-published reports)
   workflow_dispatch:
@@ -97,7 +99,7 @@ jobs:
             [ -f "$f" ] && git add "$f"
           done
           git diff --staged --quiet || \
-            (git commit -m "Early fetch: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "Early fetch: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
   # ── Daily analysis (Mon–Fri 20:00 HKT) ─────────────────────────────────────
   # Depends on early-fetch (18:30 HKT) having already committed sc_top10 + ccass data.
@@ -191,7 +193,7 @@ jobs:
           # Note: turnover_20*_??.json monthly files removed — frontend now uses tv_{code5}.json from R2
           # sc_top10_20*.json and ccass_20*.json committed by early-fetch at 19:00
           git diff --staged --quiet || \
-            (git commit -m "Update data: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "Update data: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
   # ── Daily TV+Short per-stock build (Mon–Fri, after daily) ──────────────────
   # Runs after the daily job completes (needs: daily) so it never competes with
@@ -272,7 +274,7 @@ jobs:
           git config --global user.email "bot@github.com"
           for f in ccass_20*.json; do [ -f "$f" ] && git add "$f"; done
           git diff --staged --quiet || \
-            (git commit -m "CCASS build: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "CCASS build: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
   # ── Stock Connect top10 full build (manual) ───────────────────────────────────
   sc-top10-build:
@@ -314,7 +316,7 @@ jobs:
           git config --global user.email "bot@github.com"
           for f in sc_top10_20*.json; do [ -f "$f" ] && git add "$f"; done
           git diff --staged --quiet || \
-            (git commit -m "SC top10 build: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "SC top10 build: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
   # ── SDW full backfill (manual) ───────────────────────────────────────────────
   # Fetches all scheduled Fridays from START_DATE into ccass_sdw.db.
@@ -553,12 +555,14 @@ jobs:
           [ -f "ccass_participants.json" ] && git add "ccass_participants.json"
           [ -f "ccass_universe.json" ] && git add "ccass_universe.json"
           git diff --staged --quiet || \
-            (git commit -m "SFC weekly: $(date +'%Y-%m-%d')" && git push)
+            (git commit -m "SFC weekly: $(date +'%Y-%m-%d')" && git pull --rebase --autostash && git push)
 
   # ── Turnover + short full rebuild (manual) ───────────────────────────────────
   # Re-fetches every trading day from START_DATE. Use --rebuild to overwrite existing.
-  # build_turnover.py writes BOTH turnover_{Y}.json AND short_{Y}.json (same source page).
-  # build_short.py --rebuild is also run to backfill any edge-case date gaps.
+  # build_turnover.py writes turnover_{Y}.json; build_short.py writes short_{Y}.json.
+  # [Fix — 2026-12-10] turnover_{Y}.json lives on R2 (not git), so it is now downloaded
+  #       first (keeps dates before START_DATE, e.g. Jan 2026 from turnover-from-yahoo)
+  #       and uploaded after the rebuild. Previously the rebuilt file was discarded.
   # turnover_{YYYY}.json: name_en, name_zh, prev_close, close, vol, tv, high, low
   # short_{YYYY}.json:    name, sv (股數SH), st (金額$)
   turnover-build:
@@ -579,8 +583,63 @@ jobs:
         with: { python-version: '3.11', cache: 'pip' }
       - run: pip install -r requirements.txt
 
+      - name: Download turnover files from R2
+        env:
+          AWS_ACCESS_KEY_ID    : ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION   : auto
+        run: |
+          for y in $(seq 2026 $(date +%Y)); do
+            if aws s3 cp s3://hk-stock-monitor/turnover_$y.json turnover_$y.json \
+                 --endpoint-url ${{ secrets.R2_ENDPOINT_URL }} --no-progress; then
+              cp turnover_$y.json r2_original_turnover_$y.json   # local copy only, for the safety check
+            else
+              echo "Warning: turnover_$y.json not found in R2 — will be created"
+            fi
+          done
+
       - name: Rebuild turnover library (all stocks, all columns)
         run: python build_turnover.py --rebuild
+
+      # Safety check: never let the rebuild shrink what is on R2.
+      # Fails the job (nothing uploaded) if any date that was on R2 is missing,
+      # or any date now has fewer than 98% of the stocks it had on R2.
+      - name: Verify rebuilt turnover is not smaller than R2 copy
+        run: |
+          python3 - <<'PYEOF'
+          import glob, json, sys
+          bad = []
+          for orig in sorted(glob.glob("r2_original_turnover_*.json")):
+              new_path = orig.replace("r2_original_", "")
+              old = json.load(open(orig, encoding="utf-8")).get("by_date", {})
+              new = json.load(open(new_path, encoding="utf-8")).get("by_date", {})
+              lost = sorted(set(old) - set(new))
+              if lost:
+                  bad.append(f"{new_path}: {len(lost)} dates missing, e.g. {lost[:5]}")
+              for ds, recs in old.items():
+                  if ds in new and len(new[ds]) < 0.98 * len(recs):
+                      bad.append(f"{new_path} {ds}: {len(recs)} -> {len(new[ds])} stocks")
+              print(f"{new_path}: R2 {len(old)} dates -> rebuilt {len(new)} dates")
+          if bad:
+              print("ABORT - rebuilt data is smaller than R2, nothing uploaded:")
+              print("\n".join(bad[:30]))
+              sys.exit(1)
+          print("OK - no dates or stocks lost")
+          PYEOF
+
+      - name: Upload turnover files to R2
+        env:
+          AWS_ACCESS_KEY_ID    : ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION   : auto
+        run: |
+          for y in $(seq 2026 $(date +%Y)); do
+            if [ -f turnover_$y.json ]; then
+              aws s3 cp turnover_$y.json s3://hk-stock-monitor/turnover_$y.json \
+                --endpoint-url ${{ secrets.R2_ENDPOINT_URL }} --no-progress
+              echo "Uploaded turnover_$y.json"
+            fi
+          done
 
       - name: Rebuild short selling library (all stocks, all columns)
         run: python build_short.py --rebuild
@@ -593,7 +652,7 @@ jobs:
             [ -f "$f" ] && git add "$f"
           done
           git diff --staged --quiet || \
-            (git commit -m "Turnover+short rebuild: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "Turnover+short rebuild: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
   # ── Short selling full rebuild (manual, standalone) ─────────────────────────
   # Use when you need to rebuild ONLY short_{Y}.json without touching turnover.
@@ -628,7 +687,7 @@ jobs:
             [ -f "$f" ] && git add "$f"
           done
           git diff --staged --quiet || \
-            (git commit -m "Short rebuild: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "Short rebuild: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
   # ── SFC full backfill (manual) ────────────────────────────────────────────────
   sfc-build:
@@ -670,9 +729,9 @@ jobs:
           git config --global user.email "bot@github.com"
           for f in sfc_20*.json; do [ -f "$f" ] && git add "$f"; done
           git diff --staged --quiet || \
-            (git commit -m "SFC build: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "SFC build: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
-  # ── DI weekly (Saturday 10:00 HKT) ───────────────────────────────────────────
+  # ── DI weekly (Saturday 12:20 HKT) ───────────────────────────────────────────
   di-weekly:
     name: DI substantial shareholder library
     runs-on: ubuntu-latest
@@ -683,7 +742,7 @@ jobs:
     permissions:
       contents: write
     if: |
-      (github.event_name == 'schedule' && github.event.schedule == '0 2 * * 6') ||
+      (github.event_name == 'schedule' && github.event.schedule == '20 4 * * 6') ||
       (github.event_name == 'workflow_dispatch' && (inputs.job == 'di-weekly' || inputs.job == 'both-weekly'))
 
     steps:
@@ -711,7 +770,7 @@ jobs:
           git config --global user.email "bot@github.com"
           for f in di_20*.json; do [ -f "$f" ] && git add "$f"; done
           git diff --staged --quiet || \
-            (git commit -m "DI weekly: $(date +'%Y-%m-%d')" && git push)
+            (git commit -m "DI weekly: $(date +'%Y-%m-%d')" && git pull --rebase --autostash && git push)
 
   # ── CCASS universe build (manual) ────────────────────────────────────────────
   ccass-universe:
@@ -739,7 +798,7 @@ jobs:
           git config --global user.email "bot@github.com"
           [ -f "ccass_universe.json" ] && git add "ccass_universe.json"
           git diff --staged --quiet || \
-            (git commit -m "CCASS universe build: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "CCASS universe build: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
   # ── SDW single-date backfill (manual) ──────────────────────────────────────
   # Usage: workflow_dispatch → sdw-backfill, month = YYYY-MM-DD (e.g. 2025-04-11)
@@ -1044,7 +1103,7 @@ jobs:
           git config --global user.email "bot@github.com"
           [ -f hsi_weekly.json ] && git add hsi_weekly.json
           git diff --staged --quiet || \
-            (git commit -m "HSI weekly: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "HSI weekly: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
 
   # ── Rank history backfill (manual) ───────────────────────────────────────────
   rank-history-backfill:
@@ -1122,7 +1181,7 @@ jobs:
               git stash pop || true
               [ -f rank_history.json ] && git add rank_history.json
               git diff --staged --quiet || \
-                (git commit -m "Rank history backfill progress: up to $DAY" && git push)
+                (git commit -m "Rank history backfill progress: up to $DAY" && git pull --rebase --autostash && git push)
               echo "--- Committed progress up to $DAY ---"
             fi
           done < /tmp/trading_days.txt
@@ -1134,7 +1193,7 @@ jobs:
           [ -f rank_history.json ] && git add rank_history.json
           [ -f name_map.json ]     && git add name_map.json
           git diff --staged --quiet || \
-            (git commit -m "Rank history backfill complete: $(date +'%Y-%m-%d %H:%M')" && git push)
+            (git commit -m "Rank history backfill complete: $(date +'%Y-%m-%d %H:%M')" && git pull --rebase --autostash && git push)
           echo "Backfill done: $COUNT trading days processed"
 
   # ── TV+Short per-stock full rebuild (manual) ─────────────────────────────────
