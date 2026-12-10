@@ -38,6 +38,9 @@ Type buckets (for signal thresholds):
 
 from ccass_universe import normalize_code
 
+# [2026-12-10] Removed 03325, 03326, 03396, 03918, 03919, 03960 — they were listed
+# as ETFs / money-market funds but are main-board companies (e.g. 03918 金界控股,
+# 03919 金力集團, 03396 聯想控股). Funds only use the HKEX ETF code blocks.
 STOCKS: dict[str, dict] = {
 
     # ── ETF ──────────────────────────────────────────────────────────────────
@@ -75,8 +78,6 @@ STOCKS: dict[str, dict] = {
     "03046": {"en":"CSOP ETHER ETF",             "zh":"南方以太幣ETF",       "industry":"ETF","ind_zh":"ETF","type":"etf"},
     "03135": {"en":"FA SAMSUNG BITCOIN ETF",     "zh":"FA三星比特幣ETF",     "industry":"ETF","ind_zh":"ETF","type":"etf"},
     "03179": {"en":"HARVEST BITCOIN ETF",        "zh":"嘉實比特幣ETF",       "industry":"ETF","ind_zh":"ETF","type":"etf"},
-    "03325": {"en":"CHINA AMC BITCOIN ETF",      "zh":"華夏比特幣ETF",       "industry":"ETF","ind_zh":"ETF","type":"etf"},
-    "03326": {"en":"CHINA AMC ETHER ETF",        "zh":"華夏以太幣ETF",       "industry":"ETF","ind_zh":"ETF","type":"etf"},
     "03439": {"en":"HASHKEY BITCOIN ETF",        "zh":"HashKey比特幣ETF",    "industry":"ETF","ind_zh":"ETF","type":"etf"},
     "03440": {"en":"HASHKEY ETHER ETF",          "zh":"HashKey以太幣ETF",    "industry":"ETF","ind_zh":"ETF","type":"etf"},
     # ── 債券 / 國債 ───────────────────────────────────────────────────────────
@@ -86,9 +87,6 @@ STOCKS: dict[str, dict] = {
     "03196": {"en":"BOSERA USD MONEY MARKET ETF",    "zh":"A博時美元",         "industry":"ETF","ind_zh":"債券","type":"bond"},
     "03197": {"en":"HARVEST USD MONEY MARKET ETF",   "zh":"嘉實美元貨幣ETF",   "industry":"ETF","ind_zh":"債券","type":"bond"},
     "03477": {"en":"BOCOM USD MONEY MARKET ETF",     "zh":"交銀美元貨幣ETF",   "industry":"ETF","ind_zh":"債券","type":"bond"},
-    "03918": {"en":"CMBI USD MONEY MARKET ETF",      "zh":"招銀國際美元貨幣",  "industry":"ETF","ind_zh":"債券","type":"bond"},
-    "03919": {"en":"BOCI USD MONEY MARKET ETF",      "zh":"中銀國際美元貨幣",  "industry":"ETF","ind_zh":"債券","type":"bond"},
-    "03960": {"en":"CHINA AMC USD MONEY MARKET ETF", "zh":"華夏美元貨幣ETF",   "industry":"ETF","ind_zh":"債券","type":"bond"},
     "03053": {"en":"CSOP USD MONEY MARKET ETF",      "zh":"南方美元貨幣ETF",   "industry":"ETF","ind_zh":"債券","type":"bond"},
     "03085": {"en":"HSBCMF USD MONEY MARKET ETF",    "zh":"滙豐美元貨幣ETF",   "industry":"ETF","ind_zh":"債券","type":"bond"},
     "03109": {"en":"CMS USD MONEY MARKET ETF",       "zh":"招商美元貨幣ETF",   "industry":"ETF","ind_zh":"債券","type":"bond"},
@@ -111,7 +109,6 @@ STOCKS: dict[str, dict] = {
     "03490": {"en":"E FUND HKD MONEY MARKET ETF",        "zh":"易方達港元貨幣ETF",  "industry":"ETF","ind_zh":"債券", "type":"bond"},
     # ── 主動基金 / 資產管理公司 ────────────────────────────────────────────────
     "03406": {"en":"PING AN TECHNOLOGY SELECT FUND", "zh":"平安科技精選",       "industry":"ETF","ind_zh":"基金","type":"etf"},
-    "03396": {"en":"PING AN ASSET MANAGEMENT",       "zh":"平安資管",           "industry":"ETF","ind_zh":"基金","type":"etf"},
     "03448": {"en":"BOSERA FUNDS",                   "zh":"博時基金",           "industry":"ETF","ind_zh":"基金","type":"etf"},
     "03474": {"en":"CHINA SOUTHERN ASSET MANAGEMENT","zh":"南方資管",           "industry":"ETF","ind_zh":"基金","type":"etf"},
     "03476": {"en":"E FUND MANAGEMENT",              "zh":"易方達資管",         "industry":"ETF","ind_zh":"基金","type":"etf"},

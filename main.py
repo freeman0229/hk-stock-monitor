@@ -61,6 +61,11 @@
 #   it pulls the current year's turnover_{YYYY}.json from R2 before the library is read.
 #   Always overwrites local copy to guarantee freshness. Read-only — never writes to R2.
 #
+# [Fix 14 — 2026-12-10] Removed 6 codes wrongly hard-coded as funds in _ETF_CODES/_BOND_CODES:
+#   03325, 03326, 03396, 03918, 03919, 03960. All sit in the main-board equity range
+#   (no HKEX ETF block there); etnet shows 03918 = 金界控股 (NagaCorp), 03919 = 金力集團,
+#   03396 = Legend Holdings, 03326 = Perfect Group. They were excluded from equity cards
+#   and signals, and shown with fund names. Same entries removed from stock_ref.py.
 # [Fix 13 — 2026-12-10] ETFs still reaching summary cards (日沽空比率 TOP, 本週增持/減持最多):
 #   e.g. 03069 CAM HSBIOTECH, 03536 CUAM CNGBL SEMI, 03483 EFUND APAC HD — truncated short
 #   names with no keyword match and not in _ETF_CODES, so classify_stock() returned "general".
@@ -470,8 +475,6 @@ _ETF_CODES = {
     "03042",   # CSOP Bitcoin ETF
     "03046",   # CSOP Ether ETF
     "03179",   # Harvest Bitcoin ETF
-    "03325",   # China AMC Bitcoin ETF
-    "03326",   # China AMC Ether ETF
     "03439",   # Hashkey Bitcoin ETF
     "03440",   # Hashkey Ether ETF
     "03430",   # MBC Bitcoin ETF MBC比特幣
@@ -487,7 +490,6 @@ _ETF_CODES = {
     "03488",   # E Fund MSCI China A ETF
     # active mutual funds / unit trusts — no ETF keyword in name; must be code-listed
     "03406",   # Ping An Technology Select Fund 平安科技精選
-    "03396",   # Ping An of China Asset Management 平安資管
     "03448",   # Bosera Funds 博時基金
     "03474",   # China Southern Asset Management 南方資管
     "03476",   # E Fund Management 易方達資管
@@ -517,9 +519,6 @@ _BOND_CODES = {
     "03196",  # Bosera USD Money Market ETF A博時美元
     "03197",  # Harvest USD Money Market ETF
     "03477",  # BOCOM USD Money Market ETF
-    "03918",  # CMBI USD Money Market ETF
-    "03919",  # BOCI USD Money Market ETF
-    "03960",  # China AMC USD Money Market ETF
     "03053",  # CSOP USD Money Market ETF
     "03085",  # HSBCMF USD Money Market ETF
     "03109",  # CMS USD Money Market ETF
