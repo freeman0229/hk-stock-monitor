@@ -13,8 +13,10 @@ Modes:
   - Fetch last 7 days for all stocks in batches (no R2 download needed)
   - For each stock: download existing file from R2, merge new days (never overwrite),
     upload back to R2
-  - Stocks with no new data are skipped
-  - Completes in ~2-3 minutes for 2650 stocks
+  - Stocks with nothing new are counted as "unchanged"
+  - Stocks Yahoo returned NO rows for (and stocks in failed/timed-out batches)
+    are retried at the end in small batches; any still empty are listed with
+    their last stored date (Fix 8)
 
 --update logic:
   - Download each yahoo_{code5}.json from R2
@@ -58,6 +60,15 @@ Changelog:
           fetches all 20 tickers in a single HTTP call; the sleep guards between
           batches (133 calls over the full run), not per-ticker. 3s is still a
           meaningful rate-limit buffer. Saves ~9 min over 133 batches.
+  [Fix 8 — 2026-12-11] run_today: stocks Yahoo returned no rows for used to be
+          counted as "skipped" together with stocks that simply had nothing new,
+          so a stock could stay stale for days unnoticed (09999 was 3 days behind).
+          Now: (a) those stocks, plus every stock in a failed/timed-out batch, are
+          retried at the end in batches of RETRY_BATCH (5); (b) any still empty are
+          listed with their last stored date, flagged when older than the 7-day
+          window (--today can no longer fill that gap → use --update --code);
+          (c) summary shows updated / unchanged / no_data / failed / recovered.
+          Still never overwrites stored dates. Job exit code unchanged.
 """
 
 import argparse
@@ -99,6 +110,9 @@ R2_WORKERS = 8
 
 # How many days back --today fetches (covers weekends + public holidays)
 TODAY_WINDOW = 7
+
+# [Fix 8] Retry pass batch size — small, so one bad ticker can't sink many others
+RETRY_BATCH = 5
 
 
 # ── R2 helpers ────────────────────────────────────────────────────────────────
@@ -178,7 +192,10 @@ def run_today(universe: list):
     fetch_start = today - timedelta(days=TODAY_WINDOW)
     fetch_end   = today
     total       = len(universe)
-    updated = skipped = failed = timed_out = 0
+    updated = skipped = failed = timed_out = 0     # skipped = nothing new ("unchanged")
+    no_data: list      = []   # [Fix 8] Yahoo returned no rows → retried at the end
+    batch_failed: list = []   # [Fix 8] stocks in failed / timed-out batches → retried
+    recovered = 0
     _lock = Lock()
 
     log.info("--today mode | %d stocks | window: %s → %s | timeout: %ds/batch",
@@ -227,13 +244,13 @@ def run_today(universe: list):
             )
             with _lock:
                 timed_out += len(batch)
-                failed    += len(batch)
+                batch_failed.extend(batch)          # [Fix 8] retried at the end
             time.sleep(SLEEP_BATCH)
             continue
         except Exception as e:
             log.error("fetch_batch failed for batch %d–%d: %s", i + 1, i + BATCH_SIZE, e)
             with _lock:
-                failed += len(batch)
+                batch_failed.extend(batch)          # [Fix 8] retried at the end
             time.sleep(SLEEP_BATCH)
             continue
 
@@ -244,8 +261,8 @@ def run_today(universe: list):
             for code5 in batch
             if (new_days := batch_data.get(code5, {}))
         }
-        with _lock:
-            skipped += len(batch) - len(stocks_to_process)
+        # [Fix 8] no rows from Yahoo ≠ nothing new — keep them for the retry pass
+        no_data.extend(c for c in batch if c not in stocks_to_process)
 
         # [Fix 6] Parallelise R2 download+merge+upload across stocks in batch.
         # Each worker touches only its own yahoo_{code5}.json — thread-safe.
@@ -271,9 +288,70 @@ def run_today(universe: list):
 
         time.sleep(SLEEP_BATCH)
 
-    # Fix 5: include timed_out in summary
-    log.info("--today done. updated=%d skipped=%d failed=%d (timed_out=%d)",
-             updated, skipped, failed, timed_out)
+    # ── [Fix 8] Retry pass: empty stocks + failed batches, in small batches ──
+    retry = list(dict.fromkeys(no_data + batch_failed))   # de-dup, keep order
+    still: list = []
+    if retry:
+        log.info("Retry pass | %d stocks (no data: %d, failed batches: %d) | batches of %d",
+                 len(retry), len(no_data), len(batch_failed), RETRY_BATCH)
+    for j in range(0, len(retry), RETRY_BATCH):
+        sub = retry[j : j + RETRY_BATCH]
+        try:
+            data = fetch_batch(sub, fetch_start, fetch_end)
+        except Exception as e:                       # incl. FetchTimeoutError
+            log.warning("Retry batch %s failed: %s", ",".join(sub), e)
+            still.extend(sub)
+            time.sleep(SLEEP_BATCH)
+            continue
+        todo = {c: d for c in sub if (d := data.get(c, {}))}
+        still.extend(c for c in sub if c not in todo)
+        with ThreadPoolExecutor(max_workers=R2_WORKERS) as executor:
+            futures = {executor.submit(_process_stock, c, d): c for c, d in todo.items()}
+            for future in as_completed(futures):
+                code5 = futures[future]
+                try:
+                    status, added = future.result()
+                    with _lock:
+                        recovered += 1
+                        if status == "updated":
+                            updated += 1
+                            log.info("%s — +%d days (retry)", code5, added)
+                        else:
+                            skipped += 1
+                except Exception as e:
+                    log.error("_process_stock failed for %s (retry): %s", code5, e)
+                    with _lock:
+                        failed += 1
+        time.sleep(SLEEP_BATCH)
+
+    # ── [Fix 8] Report stocks still without Yahoo data, with last stored date ──
+    if still:
+        def _last_stored(code5: str):
+            download_from_r2(code5)
+            try:
+                bd = load_stock(code5).get("by_date", {})
+            except Exception:
+                bd = {}
+            cleanup(code5)
+            return max(bd) if bd else None
+
+        with ThreadPoolExecutor(max_workers=R2_WORKERS) as executor:
+            lasts = dict(zip(still, executor.map(_last_stored, still)))
+        cutoff = (today - timedelta(days=TODAY_WINDOW)).isoformat()
+        old = [c for c in still if lasts[c] and lasts[c] < cutoff]
+        log.warning("Still no Yahoo data after retry: %d stocks (%d last stored before %s — "
+                    "--today can no longer fill those gaps; use --update --code)",
+                    len(still), len(old), cutoff)
+        for c in sorted(still, key=lambda c: (lasts[c] or ""))[:100]:   # oldest first
+            flag = "  <- gap beyond 7-day window" if c in old else ""
+            log.warning("  %s  last stored: %s%s", c, lasts[c] or "none", flag)
+        if len(still) > 100:
+            log.warning("  … and %d more", len(still) - 100)
+
+    # Fix 5 / Fix 8: summary
+    log.info("--today done. updated=%d unchanged=%d no_data=%d failed=%d "
+             "(timed_out=%d, recovered_on_retry=%d)",
+             updated, skipped, len(still), failed, timed_out, recovered)
 
 
 # ── --update mode ─────────────────────────────────────────────────────────────
