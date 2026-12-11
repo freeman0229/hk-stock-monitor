@@ -395,6 +395,14 @@ FIX LOG
   Location: computeHsiMonthly(), renderHsiMonthlyVol(), call at end of renderHsiPanel()
             setTimeout; #hsiMonthVolCanvas / #hsi-mvol-stats markup; .hsi-mvol-wrap CSS.
 
+[Fix 36 — 2026-12-11] 恒指4週波幅 tooltip froze, and the reference line sometimes didn't
+  appear on the top chart. Hovering the 下週 slot (right edge, no block) gave Chart.js active
+  elements but zero tooltip items; the title callback read items[0] and threw. The tooltip
+  stayed stuck (empty box), and because all charts share one animation loop, the error also
+  stopped the top chart from redrawing after a click. Fix: callbacks guard empty items, and
+  a beforeEvent plugin hides the tooltip on slots without a block. Also: HSI sub-chart y
+  labels showed float noise ('+2000.0000002', clipped to '0000002'); ticks now rounded.
+
 [Fix 35 — 2026-12-11] 恒指月度波幅 → 恒指4週波幅; 未來4週預測區間 shows 80% only.
   Calendar months hold 4 or 5 weekly bars, so the bars didn't match the 4-week forecast.
   Bars are now back-to-back 4-week blocks counted back from the latest completed week
@@ -7232,7 +7240,8 @@ function renderHsiPanel() {
           afterFit: s => { s.width = 52; },
           min: -maxOscHsi * 1.3,
           max:  maxOscHsi * 1.3,
-          ticks: { callback: v => v > 0 ? '+'+v : String(v), font: { size: 10 }, color: isDark ? 'rgba(255,255,255,0.4)' : '#888' },
+          ticks: { callback: v => { const r = Math.round(v); return r > 0 ? '+' + r : String(r); },   // [Fix 36] was '+2000.0000002'
+                   font: { size: 10 }, color: isDark ? 'rgba(255,255,255,0.4)' : '#888' },
           grid: { color: gridColor }
         },
         yR: { position: 'right', afterFit: s => { s.width = 32; }, display: true, ticks: { display: false }, grid: { display: false }, border: { display: false } }
@@ -7543,9 +7552,28 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
     }
   };
 
+  // [Fix 36] Hovering a slot with no block (the 下週 slot at the right edge) used to leave
+  // Chart.js with active elements but zero tooltip items; the title callback then threw,
+  // the tooltip froze, and the shared animation loop stopped redrawing the other HSI
+  // charts (reference line missing on the top chart). Hide the tooltip on such slots.
+  const emptySlotPlugin = {
+    id: 'hsiBlkEmptySlot',
+    beforeEvent(chart, args) {
+      const e = args.event, x = chart.scales.x;
+      if (e.type !== 'mousemove' || !x) return;
+      const i = Math.round(x.getValueForPixel(e.x));
+      if (i >= 0 && i < N && slotRec[i]) return;
+      if (chart.tooltip?.getActiveElements().length) {
+        chart.tooltip.setActiveElements([], { x: e.x, y: e.y });
+        chart.setActiveElements([]);
+      }
+      return false;
+    }
+  };
+
   hsiMonthInst = new Chart(canvas, {
     type: 'bar',
-    plugins: [blkSepPlugin, vlinePlugin].filter(Boolean),
+    plugins: [blkSepPlugin, emptySlotPlugin, vlinePlugin].filter(Boolean),
     data: {
       labels: chartLabels,
       datasets: [
@@ -7569,7 +7597,7 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
         tooltip: {
           filter: item => item.raw !== null && item.raw !== undefined,
           callbacks: {
-            title: items => { const r = slotRec[items[0].dataIndex]; return r ? span(r) : ''; },
+            title: items => { const r = items.length ? slotRec[items[0].dataIndex] : null; return r ? span(r) : ''; },
             label: item => {
               const r = slotRec[item.dataIndex];
               if (!r) return null;
@@ -7578,7 +7606,7 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
               return `${l}: ${item.parsed.y.toFixed(2)}%`;
             },
             afterBody: items => {
-              const r = slotRec[items[0].dataIndex];
+              const r = items.length ? slotRec[items[0].dataIndex] : null;
               if (!r) return [];
               const sign = r.retPct >= 0 ? '+' : '';
               return [`高 ${r.h.toLocaleString()}  低 ${r.l.toLocaleString()}`,
