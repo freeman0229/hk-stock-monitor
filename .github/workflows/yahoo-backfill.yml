@@ -1,7 +1,7 @@
 name: Yahoo Finance Backfill
 
 # Fetches historical OHLCV data from Yahoo Finance for HK stocks.
-# Scheduled daily (Mon–Fri) at 21:30 HKT using --today mode (~93 min for 2652 stocks).
+# Scheduled daily (Mon–Fri) at 16:43 HKT using --today mode (~42 min for 2652 stocks).
 #
 # Modes:
 #   today       — fetch last 7 days per stock, merge into R2. Fast. (scheduled + manual)
@@ -50,11 +50,20 @@ name: Yahoo Finance Backfill
 #           ~2.2x the measured 41m35s runtime (same margin pattern as Fix 5).
 #           At 16:03 HKT this leaves comfortable room before early-fetch (18:30
 #           HKT, see daily-sync.yml).
+#   [Fix 8 — 2026-12-11] Schedule 16:03 → 16:43 HKT. 16:03 is before the closing
+#           auction ends (~16:08–16:10), so stocks fetched early in the run (low
+#           codes, e.g. 00700) often missed that day until the next afternoon.
+#           16:43 + 90-min step timeout still ends by ~18:13, before early-fetch.
+#           Single-stock `code` input in today mode now runs
+#           `build_yahoo.py --update --code` (fetches every missing day after the
+#           last stored date). The old inline path only re-fetched the current
+#           year when it had <200 days stored, so in practice it did nothing.
+#           Summary step shows the last 60 lines (retry pass + still-missing list).
 
 on:
   schedule:
-    - cron: '3 8 * * 1-5'    # 08:03 UTC / 16:03 HKT (Mon–Fri) — daily fetch, at/near close.
-                              # Off top-of-hour minute reduces GitHub Actions queue delay.
+    - cron: '43 8 * * 1-5'   # 08:43 UTC / 16:43 HKT (Mon–Fri) — daily fetch, after the closing
+                              # auction is final (Fix 8). Off top-of-hour minute reduces queue delay.
   workflow_dispatch:
     inputs:
       mode:
@@ -130,6 +139,11 @@ jobs:
           TO_YEAR              : ${{ inputs.to_year || '2026' }}
           REBUILD              : ${{ inputs.rebuild || 'false' }}
         run: |
+          # [Fix 8] today mode (no rebuild): fetch every missing day after the last stored date
+          if [ "$MODE" != "historical" ] && [ "$REBUILD" != "true" ]; then
+            python build_yahoo.py --update --code "$STOCK_CODE"
+            exit $?
+          fi
           python3 - <<'EOF'
           import os, subprocess, logging
           from datetime import date
@@ -184,8 +198,8 @@ jobs:
       - name: Daily update (last 7 days)
         if: ${{ (github.event_name == 'schedule' || inputs.mode == 'today') && inputs.code == '' }}
         # timeout-minutes: 90. Measured runtime on 2026-08-04 was 41m35s. 90 min is
-        # ~2.2x that (same margin pattern as the old Fix 5). Runs at 16:03 HKT, near
-        # market close, with early-fetch now at 18:30 HKT — comfortable buffer either way.
+        # ~2.2x that (same margin pattern as the old Fix 5). Runs at 16:43 HKT (Fix 8),
+        # after the close is final; ends by ~18:13 at worst, before early-fetch (18:30).
         timeout-minutes: 90
         env:
           AWS_ACCESS_KEY_ID    : ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -278,8 +292,8 @@ jobs:
         run: |
           echo "=== Yahoo Backfill Summary ==="
           if [ -f /tmp/yahoo_today.log ]; then
-            echo "--- Last 30 lines of --today output ---"
-            tail -30 /tmp/yahoo_today.log
+            echo "--- Last 60 lines of --today output ---"
+            tail -60 /tmp/yahoo_today.log
           else
             echo "(no today log — historical, patch-2026, or single-stock mode)"
           fi
