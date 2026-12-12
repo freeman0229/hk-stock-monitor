@@ -395,6 +395,12 @@ FIX LOG
   Location: computeHsiMonthly(), renderHsiMonthlyVol(), call at end of renderHsiPanel()
             setTimeout; #hsiMonthVolCanvas / #hsi-mvol-stats markup; .hsi-mvol-wrap CSS.
 
+[Fix 42 — 2026-12-12] 未來4週預測區間 card: new 最少波幅 row — an inner band around the
+  latest close that the HSI should touch on at least one side within the 4 weeks, with 80%
+  confidence (20th percentile of the larger of the up/down 4-week reach, scaled to today's
+  σ). E.g. 21,371 – 23,212 at close 22,273; last-2-years hit 79%. Complements 80% 信心
+  (outer band the index should stay inside).
+
 [Fix 41 — 2026-12-11] 個股波幅通道: lower band could go negative (e.g. 03919 金力集團
   明日預測 −0.689 – 1.757 at a 0.41 price, during its rights issue: volume ratio ≈8× and σ is
   in price units). Lower bands are now floored at 0 in the chart/title, the AI report and
@@ -7486,11 +7492,17 @@ function computeHsi4WeekForecast(weekly) {
   });
   // [Fix 37] typical 4-week range = median 4-week high / low (for the chart's faded bar)
   const typical = { low: c0 * Math.exp(-quant(sd, 0.5) * s0), high: c0 * Math.exp(quant(su, 0.5) * s0) };
+  // [Fix 42] 最少波幅: inner band around the close that the index leaves on at least one
+  // side within the 4 weeks, with 80% confidence = 20th percentile of max(up reach, down reach)
+  const zmax = zu.map((u, k) => Math.max(u, zd[k]));
+  const qMin = quant([...zmax].sort((a, b) => a - b), 0.2);
+  const minRange = { low: c0 * Math.exp(-qMin * s0), high: c0 * Math.exp(qMin * s0),
+    recentHit: zmax.slice(recentFrom).filter(z => z >= qMin).length / (m - recentFrom) };
   const addDays = (d, k) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + k); return x.toISOString().slice(0, 10); };
   return {
     asOf: ds[i0], close: c0, sigma: s0,
     from: addDays(ds[i0], 7), to: addDays(ds[i0], 7 * K + 4),   // Mon of next week → Fri of 4th week
-    levels, typical, samples: m, recentN: m - recentFrom,
+    levels, typical, minRange, samples: m, recentN: m - recentFrom,
   };
 }
 
@@ -7595,11 +7607,17 @@ function renderHsi4WeekForecast() {
     cell(`<span style="color:var(--dn)">${fmt(l.low)}</span> – <span style="color:var(--up)">${fmt(l.high)}</span>`,
          'font-size:16px;font-weight:600') +
     cell(`${pct((l.low / f.close - 1) * 100)} / ${pct((l.high / f.close - 1) * 100)}`, 'color:var(--muted)') +
-    cell(`近2年命中 ${Math.round(l.recentHit * 100)}%`, 'color:var(--muted)')).join('');
+    cell(`近2年命中 ${Math.round(l.recentHit * 100)}%`, 'color:var(--muted)')).join('') +
+    (f.minRange ?                                   // [Fix 42]
+      cell('最少波幅', 'color:var(--muted)') +
+      cell(`<span style="color:var(--dn)">${fmt(f.minRange.low)}</span> – <span style="color:var(--up)">${fmt(f.minRange.high)}</span>`,
+           'font-size:16px;font-weight:600') +
+      cell(`${pct((f.minRange.low / f.close - 1) * 100)} / ${pct((f.minRange.high / f.close - 1) * 100)}`, 'color:var(--muted)') +
+      cell(`近2年命中 ${Math.round(f.minRange.recentHit * 100)}%`, 'color:var(--muted)') : '');
   el.innerHTML =
     `<div class="sum-label">未來4週預測區間 · ${dmy(f.from)} – ${dmy(f.to)}</div>` +
     `<div style="display:grid;grid-template-columns:repeat(4,auto);justify-content:start;align-items:baseline;column-gap:24px;row-gap:4px;margin:8px 0 6px;font-size:12px">${rows}</div>` +
-    `<div class="sum-sub">信心 = 4週內最高及最低都留在區間內的機率 · 以 ${dmy(f.asOf)} 週收市 ${fmt(f.close)} 計` +
+    `<div class="sum-sub">信心 = 4週內最高及最低都留在區間內的機率 · 最少波幅 = 4週內最少觸及其中一邊的機率 80% · 以 ${dmy(f.asOf)} 週收市 ${fmt(f.close)} 計` +
     ` · 週波幅 ${(f.sigma * 100).toFixed(2)}% (13週×52週)</div>` + renderHsiBreakOddsHtml(f);
 }
 
