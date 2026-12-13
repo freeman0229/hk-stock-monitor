@@ -395,6 +395,29 @@ FIX LOG
   Location: computeHsiMonthly(), renderHsiMonthlyVol(), call at end of renderHsiPanel()
             setTimeout; #hsiMonthVolCanvas / #hsi-mvol-stats markup; .hsi-mvol-wrap CSS.
 
+[Fix 47 — 2026-12-13] 歷史數據研究 現況 card: new 分段入市參考 line — today's −1.5σ, −2σ,
+  −2.5σ and −3σ levels with % from the latest close. Note text mentions that −2.5σ to −3σ is
+  about the depth where past severe bear markets bottomed.
+
+[Fix 46 — 2026-12-13] New tab 歷史數據研究 (after AI分析報告): 恒指長期趨勢線 — monthly HSI
+  close vs a rolling 10-year log-linear trend line (fitted on the previous 120 months only, no
+  hindsight) with ±1.5σ / ±2σ bands; 現況 card (line, slope, deviation z, zone levels); back-test
+  table of 6/12/24-month returns by deviation; list of past deep-correction (< −1.5σ) and
+  overheated (> +1.5σ) episodes. Reads hsi_weekly.json only.
+
+[Fix 45 — 2026-12-13] 恒指4週波幅: blocks now sit on a fixed 4-week grid (HSI_BLK_ANCHOR
+  2026-12-14) instead of being counted back from the latest week. The faded forecast bar covers
+  the block in progress — weeks already traded plus the future slots to make 4 — with its 80%
+  / typical widths frozen at the block start. The actual range so far is drawn inside it as a
+  solid bar, and the label above reads 實際 x% (k/4週) once a week of the block has traded
+  (80% x% before that). The 未來4週預測區間 card is unchanged (still rolls every week).
+  Header formula line next to 恒指4週波幅 removed. x-axis: dates are width-aware (no overlap on
+  phones) and a date that would run into 預測 dd/mm is skipped.
+
+[Fix 43 — 2026-12-13] Phone layout: in the 4-week card, % and 近2年命中 share one cell and
+  drop under the range below 600px (no longer cut off). 4-week chart gets 14px top padding
+  so the label above the forecast bar isn't clipped.
+
 [Fix 42 — 2026-12-12] 未來4週預測區間 card: new 最少波幅 row — an inner band around the
   latest close that the HSI should touch on at least one side within the 4 weeks, with 80%
   confidence (20th percentile of the larger of the up/down 4-week reach, scaled to today's
@@ -1213,6 +1236,7 @@ tbody td { padding: 9px 12px; vertical-align: middle; }
   <button class="tab-btn" data-tab="hsi">恒生指數預測通道</button>
   <button class="tab-btn" data-tab="strategy">投資策略</button>
   <button class="tab-btn" data-tab="aireport">AI分析報告</button>
+  <button class="tab-btn" data-tab="research">歷史數據研究</button>
 </div>
 
 <!-- Offline / stale data banner -->
@@ -1893,7 +1917,6 @@ tbody td { padding: 9px 12px; vertical-align: middle; }
     <!-- ── 4週波幅 (4-week range blocks, Fix 35) ── -->
     <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:28px">
       <span style="font-size:15px;font-weight:700;color:var(--text)">恒指4週波幅</span>
-      <span style="font-size:12px;color:var(--muted)">(4週最高 − 4週最低) ÷ 前一週收市 · 每柱 = 連續4週，由最新一週倒數</span>
     </div>
     <div id="hsi-mvol-stats" style="display:flex;gap:20px;flex-wrap:wrap;align-items:center;font-size:12px;padding:8px 12px;border-radius:8px;background:var(--bg);border:0.5px solid var(--border);margin:8px 0 10px;min-height:38px;"></div>
     <div class="hsi-mvol-wrap"><canvas id="hsiMonthVolCanvas" role="img" aria-label="HSI 4-week range as percent of prior week close">HSI 4-week range chart.</canvas></div>
@@ -2163,6 +2186,39 @@ tbody td { padding: 9px 12px; vertical-align: middle; }
   </div>
 
 </div><!-- /panel-aireport -->
+
+<!-- ── [Fix 46] 歷史數據研究 (history research) ── -->
+<div class="panel" id="panel-research">
+  <div id="rs-loading" class="hsi-loading">載入恒生指數歷史數據中…</div>
+  <div id="rs-content" style="display:none">
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+      <span style="font-size:18px;font-weight:700;color:var(--text)">恒指長期趨勢線</span>
+      <span style="font-size:12px;color:var(--muted)">每月收市 · 10年趨勢線</span>
+    </div>
+    <div style="font-size:12px;color:var(--muted);line-height:1.7;margin-bottom:12px">
+      每個月只用當時之前10年的數據畫趨勢線（不含後見之明），量度恒指偏離趨勢線多少個標準差 (σ)。
+      低於 −1.5σ 屬深度調整區，高於 +1.5σ 屬過熱區。
+    </div>
+    <div class="sum-card" id="rs-now" style="border-left:3px solid #534AB7"></div>
+    <div class="rs-chart-wrap" style="position:relative;height:420px;margin-top:16px"><canvas id="rsTrendCanvas" role="img" aria-label="HSI monthly close with rolling 10-year trend line and sigma bands">HSI long-run trend chart.</canvas></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.8">
+      <span style="display:inline-block;width:20px;height:2px;background:var(--text);vertical-align:middle;margin-right:4px"></span>恒指每月收市 &nbsp;｜&nbsp;
+      <span style="display:inline-block;width:20px;height:2px;background:#534AB7;vertical-align:middle;margin-right:4px"></span>10年趨勢線 &nbsp;｜&nbsp;
+      <span style="display:inline-block;width:20px;height:0;border-top:1.5px dashed #534AB7;vertical-align:middle;margin-right:4px"></span>±2σ &nbsp;｜&nbsp;
+      <span style="display:inline-block;width:20px;height:0;border-top:1.5px dotted #534AB7;vertical-align:middle;margin-right:4px"></span>±1.5σ &nbsp;｜&nbsp;
+      <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dn);vertical-align:middle;margin-right:4px"></span>深度調整 (&lt; −1.5σ) &nbsp;｜&nbsp;
+      <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--up);vertical-align:middle;margin-right:4px"></span>過熱 (&gt; +1.5σ)
+    </div>
+
+    <div style="font-size:15px;font-weight:700;color:var(--text);margin-top:28px">歷史回測 · 偏離程度與之後回報</div>
+    <div id="rs-backtest" style="overflow-x:auto;margin-top:8px"></div>
+
+    <div style="font-size:15px;font-weight:700;color:var(--text);margin-top:28px">歷次深度調整及過熱</div>
+    <div id="rs-episodes" style="overflow-x:auto;margin-top:8px"></div>
+
+    <div id="rs-note" style="font-size:11px;color:var(--muted);margin-top:14px;line-height:1.8"></div>
+  </div>
+</div><!-- /panel-research -->
 
 <div id="footer">
   <span style="display:inline-flex;align-items:center;gap:8px;">
@@ -3039,6 +3095,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     if (btn.dataset.tab === 'short') initSfcChart();
     if (btn.dataset.tab === 'stock') initStockPanel();
     if (btn.dataset.tab === 'aireport') { airLoadReports(); if (airToken) airShowUnlocked(); }
+    if (btn.dataset.tab === 'research') initResearchPanel();
   });
 });
 
@@ -7409,20 +7466,52 @@ function renderHsiPanel() {
 let hsiMonthInst = null;
 const HSI_BLK_WEEKS = 4;
 
+// [Fix 45] Blocks sit on a FIXED 4-week grid (anchored on HSI_BLK_ANCHOR) instead of being
+// counted back from the latest week, so a block stays put while its weeks come in. The block
+// in progress is returned separately as out.current (weeks done so far, 0–3).
+const HSI_BLK_ANCHOR = '2026-12-14';   // a Monday that starts a block; grid repeats every 4 weeks
+function hsiBlkId(d) {
+  const wk = Math.round((Date.parse(d + 'T00:00:00Z') - Date.parse(HSI_BLK_ANCHOR + 'T00:00:00Z')) / 604800000);
+  return Math.floor(wk / HSI_BLK_WEEKS);
+}
+function hsiBlkStartDate(id) {
+  const x = new Date(Date.parse(HSI_BLK_ANCHOR + 'T00:00:00Z') + id * HSI_BLK_WEEKS * 604800000);
+  return x.toISOString().slice(0, 10);
+}
 function computeHsi4wBlocks(weekly) {
   const ds = Object.keys(weekly).sort().filter(d => {
     const r = weekly[d]; return r && r.h > 0 && r.l > 0 && r.c > 0;   // skip open-only rows
   });
-  const K = HSI_BLK_WEEKS, out = [];
-  for (let end = ds.length - 1; end - K >= 0; end -= K) {
-    const start = end - K + 1;
+  const out = [];
+  if (!ds.length) return out;
+  const nextWk = new Date(Date.parse(ds[ds.length - 1] + 'T00:00:00Z') + 604800000).toISOString().slice(0, 10);
+  const curId = hsiBlkId(nextWk);                       // block that next week belongs to
+  const agg = (idx) => {
     let h = -Infinity, l = Infinity;
-    for (let j = start; j <= end; j++) { const r = weekly[ds[j]]; if (r.h > h) h = r.h; if (r.l < l) l = r.l; }
+    idx.forEach(j => { const r = weekly[ds[j]]; if (r.h > h) h = r.h; if (r.l < l) l = r.l; });
+    return { h, l };
+  };
+  let j = 0;
+  while (j < ds.length) {
+    const id = hsiBlkId(ds[j]), idx = [];
+    while (j < ds.length && hsiBlkId(ds[j]) === id) idx.push(j++);
+    if (id >= curId || idx[0] < 1) continue;            // in progress, or no prior close
+    const { h, l } = agg(idx);
+    const start = idx[0], end = idx[idx.length - 1];
     const c = weekly[ds[end]].c, pc = weekly[ds[start - 1]].c;
-    out.push({ s: ds[start], e: ds[end], weeks: ds.slice(start, end + 1), h, l, c, pc,
+    out.push({ s: ds[start], e: ds[end], weeks: idx.map(k => ds[k]), h, l, c, pc,
                rangePts: h - l, rangePct: (h - l) / pc * 100, retPct: (c - pc) / pc * 100 });
   }
-  out.reverse();
+  // block in progress: weeks already traded inside the current block
+  const cs = hsiBlkStartDate(curId), curIdx = ds.map((d, k) => k).filter(k => ds[k] >= cs);
+  const cur = { id: curId, s: cs, e: hsiBlkStartDate(curId + 1), weeks: curIdx.map(k => ds[k]) };
+  const prev = ds.filter(d => d < cs);
+  cur.pc = prev.length ? weekly[prev[prev.length - 1]].c : null;
+  if (curIdx.length && cur.pc) {
+    const { h, l } = agg(curIdx);
+    Object.assign(cur, { h, l, rangePts: h - l, rangePct: (h - l) / cur.pc * 100 });
+  }
+  out.current = cur;
   out.forEach((r, i) => {
     const w = out.slice(Math.max(0, i - 12), i + 1);
     r.avg13 = w.reduce((a, b) => a + b.rangePct, 0) / w.length;
@@ -7602,21 +7691,26 @@ function renderHsi4WeekForecast() {
   const pct  = v => (v >= 0 ? '+' : '') + v.toFixed(1) + '%';
   const dmy  = d => d.slice(8, 10) + '/' + d.slice(5, 7);
   const cell = (txt, extra = '') => `<div style="white-space:nowrap;${extra}">${txt}</div>`;
+  // [Fix 43] % and 近2年命中 share one cell; on narrow screens it drops under the range
+  const meta = (lo, hi, hit) => `<div class="fc4-meta" style="color:var(--muted)">` +
+    `<span style="white-space:nowrap">${pct((lo / f.close - 1) * 100)} / ${pct((hi / f.close - 1) * 100)}</span>` +
+    `<span style="white-space:nowrap">近2年命中 ${Math.round(hit * 100)}%</span></div>`;
   const rows = f.levels.map(l =>
     cell(`${Math.round(l.conf * 100)}% 信心`, 'color:var(--muted)') +
     cell(`<span style="color:var(--dn)">${fmt(l.low)}</span> – <span style="color:var(--up)">${fmt(l.high)}</span>`,
          'font-size:16px;font-weight:600') +
-    cell(`${pct((l.low / f.close - 1) * 100)} / ${pct((l.high / f.close - 1) * 100)}`, 'color:var(--muted)') +
-    cell(`近2年命中 ${Math.round(l.recentHit * 100)}%`, 'color:var(--muted)')).join('') +
+    meta(l.low, l.high, l.recentHit)).join('') +
     (f.minRange ?                                   // [Fix 42]
       cell('最少波幅', 'color:var(--muted)') +
       cell(`<span style="color:var(--dn)">${fmt(f.minRange.low)}</span> – <span style="color:var(--up)">${fmt(f.minRange.high)}</span>`,
            'font-size:16px;font-weight:600') +
-      cell(`${pct((f.minRange.low / f.close - 1) * 100)} / ${pct((f.minRange.high / f.close - 1) * 100)}`, 'color:var(--muted)') +
-      cell(`近2年命中 ${Math.round(f.minRange.recentHit * 100)}%`, 'color:var(--muted)') : '');
+      meta(f.minRange.low, f.minRange.high, f.minRange.recentHit) : '');
   el.innerHTML =
     `<div class="sum-label">未來4週預測區間 · ${dmy(f.from)} – ${dmy(f.to)}</div>` +
-    `<div style="display:grid;grid-template-columns:repeat(4,auto);justify-content:start;align-items:baseline;column-gap:24px;row-gap:4px;margin:8px 0 6px;font-size:12px">${rows}</div>` +
+    `<style>.fc4-grid{display:grid;grid-template-columns:repeat(3,auto);justify-content:start;align-items:baseline;column-gap:24px;row-gap:4px;margin:8px 0 6px;font-size:12px}` +
+    `.fc4-meta{display:flex;gap:24px}` +
+    `@media (max-width:600px){.fc4-grid{grid-template-columns:auto auto;row-gap:2px}.fc4-meta{grid-column:2;gap:12px;margin-bottom:6px}}</style>` +
+    `<div class="fc4-grid">${rows}</div>` +
     `<div class="sum-sub">信心 = 4週內最高及最低都留在區間內的機率 · 最少波幅 = 4週內最少觸及其中一邊的機率 80% · 以 ${dmy(f.asOf)} 週收市 ${fmt(f.close)} 計` +
     ` · 週波幅 ${(f.sigma * 100).toFixed(2)}% (13週×52週)</div>` + renderHsiBreakOddsHtml(f);
 }
@@ -7671,9 +7765,21 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
   all.forEach(r => r.weeks.forEach(w => { byWeek[w] = r; }));
   const slotRec = chartLabels.map((d, i) => isFut(i) ? null : (byWeek[d] || null));
 
-  // [Fix 37] Faded forecast bar over the 4 future slots: outer = 80% band width,
-  // inner = typical (median) 4-week range, both as % of the latest close.
-  const fc   = computeHsi4WeekForecast(hsiData.weekly);
+  // [Fix 45] The forecast bar covers the block in progress: the weeks of it already traded
+  // plus the future slots needed to make 4 weeks. Its forecast is frozen at the block start
+  // (data before the block only), and the actual range so far is drawn inside it.
+  const cur   = all.current || { weeks: [] };
+  const kDone = cur.weeks.length;
+  const curSet = new Set(cur.weeks);
+  const inBlk = i => i >= 0 && i < N && (curSet.has(chartLabels[i]) || (isFut(i) && i - iPred < HSI_BLK_WEEKS - kDone));
+  const blkI0 = chartLabels.findIndex((d, i) => inBlk(i));
+  let blkI1 = blkI0; while (blkI1 + 1 < N && inBlk(blkI1 + 1)) blkI1++;
+  const wkBefore = {};
+  Object.keys(hsiData.weekly).forEach(d => { if (d < cur.s) wkBefore[d] = hsiData.weekly[d]; });
+
+  // [Fix 37] Faded forecast bar: outer = 80% band width,
+  // inner = typical (median) 4-week range, both as % of the close before the block.
+  const fc   = computeHsi4WeekForecast(kDone ? wkBefore : hsiData.weekly);
   const fcLv = fc ? (fc.levels.find(l => Math.abs(l.conf - 0.8) < 1e-9) || fc.levels[0]) : null;
   const fcPct  = fcLv ? (fcLv.high - fcLv.low) / fc.close * 100 : null;
   const typPct = fc ? (fc.typical.high - fc.typical.low) / fc.close * 100 : null;
@@ -7697,17 +7803,21 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
 
   const FC_OUT = isDark ? 'rgba(127,119,221,0.18)' : 'rgb(226,224,233)';   // ≈ #534AB7 at 12% on page
   const FC_IN  = isDark ? 'rgba(127,119,221,0.40)' : 'rgb(196,193,223)';   // ≈ #534AB7 at 30% on page
-  const fcOutData = chartLabels.map((d, i) => isFut(i) && fcPct ? +fcPct.toFixed(2) : null);
-  const fcInData  = chartLabels.map((d, i) => isFut(i) && typPct ? +typPct.toFixed(2) : null);
+  const fcOutData = chartLabels.map((d, i) => inBlk(i) && fcPct ? +fcPct.toFixed(2) : null);
+  const fcInData  = chartLabels.map((d, i) => inBlk(i) && typPct ? +typPct.toFixed(2) : null);
+  const actPct    = kDone && cur.rangePct != null ? cur.rangePct : null;
+  const actUp     = actPct != null && all.length && actPct > all[all.length - 1].avg13;
+  const actColor  = isDark ? (actUp ? 'rgba(226,75,74,0.75)' : 'rgba(55,138,221,0.6)') : (actUp ? SOLID.up : SOLID.dn);
+  const actData   = chartLabels.map(d => actPct != null && curSet.has(d) ? +actPct.toFixed(2) : null);
 
   // Dashed outline + labels around the forecast bar
   const fcOutlinePlugin = {
     id: 'hsiFcOutline',
     afterDatasetsDraw(chart) {
       const { ctx, chartArea, scales: { x, y } } = chart;
-      if (!x || !y || !fcPct || iPred < 1) return;
-      const xl = (x.getPixelForValue(iPred - 1) + x.getPixelForValue(iPred)) / 2;
-      const xr = chartArea.right;
+      if (!x || !y || !fcPct || blkI0 < 1) return;
+      const xl = (x.getPixelForValue(blkI0 - 1) + x.getPixelForValue(blkI0)) / 2;
+      const xr = blkI1 >= N - 1 ? chartArea.right : (x.getPixelForValue(blkI1) + x.getPixelForValue(blkI1 + 1)) / 2;
       const yt = y.getPixelForValue(fcPct), yb = chartArea.bottom, yi = y.getPixelForValue(typPct);
       ctx.save();
       ctx.setLineDash([4, 3]); ctx.lineWidth = 1; ctx.strokeStyle = '#534AB7';
@@ -7717,7 +7827,7 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
       const narrow = xr - xl < 50;                 // long date ranges: bar is a thin sliver
       ctx.textAlign = narrow ? 'right' : 'center';
       const xc = narrow ? xr - 1 : (xl + xr) / 2;
-      ctx.fillText(`80% ${fcPct.toFixed(1)}%`, xc, yt - 4);
+      ctx.fillText(actPct != null ? `實際 ${actPct.toFixed(1)}% (${kDone}/4週)` : `80% ${fcPct.toFixed(1)}%`, xc, yt - 4);
       if (!narrow && yb - yi > 14) ctx.fillText(`典型 ${typPct.toFixed(1)}%`, xc, yi + 12);
       ctx.restore();
     }
@@ -7753,7 +7863,7 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
       const e = args.event, x = chart.scales.x;
       if (e.type !== 'mousemove' || !x) return;
       const i = Math.round(x.getValueForPixel(e.x));
-      if (i >= 0 && i < N && (slotRec[i] || (isFut(i) && fcPct))) return;
+      if (i >= 0 && i < N && (slotRec[i] || (inBlk(i) && fcPct))) return;
       if (chart.tooltip?.getActiveElements().length) {
         chart.tooltip.setActiveElements([], { x: e.x, y: e.y });
         chart.setActiveElements([]);
@@ -7777,6 +7887,9 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
           backgroundColor: barColor, hoverBackgroundColor: barColor,   // no single-week flash on hover
           borderWidth: 0, inflateAmount: isDark ? 0 : 1,   // no seams between weeks
           barPercentage: 1.0, categoryPercentage: 1.0, order: 4 },
+        { type: 'bar', label: '_fcAct', data: actData, grouped: false,           // [Fix 45] actual so far
+          backgroundColor: actColor, hoverBackgroundColor: actColor, borderWidth: 0,
+          inflateAmount: isDark ? 0 : 1, barPercentage: 1.0, categoryPercentage: 1.0, order: 3 },
         { type: 'bar', label: '_fcTyp', data: fcInData, grouped: false,
           backgroundColor: FC_IN, hoverBackgroundColor: FC_IN, borderWidth: 0,
           inflateAmount: isDark ? 0 : 1, barPercentage: 1.0, categoryPercentage: 1.0, order: 5 },
@@ -7787,7 +7900,7 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
     },
     options: {
       responsive: true, maintainAspectRatio: false,
-      layout: { padding: { left: 0, right: 0 } },
+      layout: { padding: { left: 0, right: 0, top: 14 } },   // [Fix 43] room for the label above the forecast bar
       interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: { display: false },
@@ -7797,12 +7910,13 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
             title: items => {
               if (!items.length) return '';
               const i = items[0].dataIndex;
-              if (isFut(i)) return fc ? `預測 ${dmy(fc.from)} – ${dmy(fc.to)}` : '';
+              if (inBlk(i)) return fc ? `預測 ${dmy(fc.from)} – ${dmy(fc.to)}` : '';
               const r = slotRec[i]; return r ? span(r) : '';
             },
             label: item => {
               const i = item.dataIndex, l = item.dataset.label;
-              if (isFut(i)) {
+              if (inBlk(i)) {
+                if (l === '_fcAct') return `實際至今 (${kDone}/4週): ${actPct.toFixed(1)}% (${fmtN(cur.rangePts)}點)`;
                 if (l === '_fc80')  return `80% 上限: ${fmtN(fcLv.low)} – ${fmtN(fcLv.high)} (${fcPct.toFixed(1)}%)`;
                 if (l === '_fcTyp') return `典型範圍: ${fmtN(fc.typical.low)} – ${fmtN(fc.typical.high)} (${typPct.toFixed(1)}%)`;
                 if (l === '中位數') return `2002至今中位數: ${item.parsed.y.toFixed(2)}%`;
@@ -7814,7 +7928,7 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
               return `${l}: ${item.parsed.y.toFixed(2)}%`;
             },
             afterBody: items => {
-              if (items.length && isFut(items[0].dataIndex))
+              if (items.length && inBlk(items[0].dataIndex))
                 return fc ? [`以 ${dm(fc.asOf)} 週收市 ${fmtN(fc.close)} 計`, '典型 = 過往4週高/低中位數'] : [];
               const r = items.length ? slotRec[items[0].dataIndex] : null;
               if (!r) return [];
@@ -7830,10 +7944,14 @@ function renderHsiMonthlyVol(chartLabels, predLabel, vlinePlugin) {
           offset: false,
           ticks: {
             autoSkip: false, maxRotation: 0, font: { size: 10 },
-            color: c => c.index === iPred ? '#534AB7' : tickColor,
-            callback: (v, i) => {
-              if (i === iPred && fc) return '預測 ' + dm(fc.from);
-              if (isFut(i) || !blkStart[i] || blkOrd[i] % labelEvery) return '';
+            color: c => c.index === blkI0 ? '#534AB7' : tickColor,
+            callback: function (v, i) {
+              if (i === blkI0 && fc) return '預測 ' + dm(fc.from);
+              // [Fix 45] width-aware: at most one date per ~64px (phones were overlapping)
+              const every = Math.max(labelEvery, Math.ceil((bc + 1) / Math.max(2, Math.floor(this.width / 64))));
+              if (inBlk(i) || isFut(i) || !blkStart[i] || blkOrd[i] % every) return '';
+              // [Fix 45] skip a date that would run into the 預測 label
+              if (blkI0 > 0 && (blkI0 - i) * (this.width / N) < 70) return '';
               const d = chartLabels[i];
               return d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(2, 4);
             },
@@ -7880,6 +7998,207 @@ function _updateHsiVlineBar(chartLabels, weekly, lastDs, predLabel) {
     item('週數',      weeks) +
     `<button onclick="hsiClearVline()" ` +
     `style="margin-left:auto;font-size:11px;padding:2px 10px;border:1px solid var(--border);border-radius:5px;background:var(--bg);color:var(--text);cursor:pointer">清除</button>`;
+}
+
+// ── [Fix 46] 歷史數據研究: HSI long-run trend line ─────────────────────────────
+// Monthly close = close of the last week whose Friday falls in the month (hsi_weekly.json).
+// For every month: least-squares line through ln(close) of the previous 120 months
+// (10 years, that month included). Line value = fitted value at that month;
+// σ = std of the residuals in the window; z = (ln close − line) / σ. Uses only data up to
+// that month, so the bands are what you could have drawn at the time.
+const RS_WIN = 120;
+let rsChartInst = null;
+
+function computeHsiLongTrend(weekly) {
+  const months = {};
+  Object.keys(weekly).sort().forEach(d => {
+    const r = weekly[d];
+    if (!(r && r.c > 0 && r.h > 0 && r.l > 0)) return;
+    const f = new Date(Date.parse(d + 'T00:00:00Z') + 4 * 864e5).toISOString().slice(0, 7);
+    months[f] = r.c;                      // last week of the month wins
+  });
+  const ms = Object.keys(months).sort(), C = ms.map(m => months[m]), lc = C.map(Math.log);
+  const n = ms.length, W = RS_WIN, out = [];
+  const tm = (W - 1) / 2, sxx = W * (W * W - 1) / 12;
+  for (let i = W - 1; i < n; i++) {
+    let sy = 0, sxy = 0;
+    for (let k = 0; k < W; k++) { const y = lc[i - W + 1 + k]; sy += y; sxy += (k - tm) * y; }
+    const b = sxy / sxx, a = sy / W;                   // centred x: y = a + b·(k − tm)
+    let ss = 0;
+    for (let k = 0; k < W; k++) { const e = lc[i - W + 1 + k] - (a + b * (k - tm)); ss += e * e; }
+    const sd = Math.sqrt(ss / W), fit = a + b * (W - 1 - tm);
+    out.push({ m: ms[i], c: C[i], line: Math.exp(fit), sd, z: (lc[i] - fit) / sd,
+               slopeYr: (Math.exp(12 * b) - 1) * 100,
+               band: k => Math.exp(fit + k * sd) });
+  }
+  // forward returns
+  const idx = {}; ms.forEach((m, k) => idx[m] = k);
+  out.forEach(r => {
+    const k = idx[r.m];
+    [6, 12, 24].forEach(h => { r['f' + h] = k + h < n ? (C[k + h] / C[k] - 1) * 100 : null; });
+  });
+  return out;
+}
+
+function renderResearchPanel() {
+  const rows = computeHsiLongTrend(hsiData.weekly);
+  if (!rows.length) return;
+  const now = rows[rows.length - 1];
+  const fmtN = v => Math.round(v).toLocaleString();
+  const pct  = v => (v >= 0 ? '+' : '') + v.toFixed(1) + '%';
+  const zs   = z => (z >= 0 ? '+' : '') + z.toFixed(2) + 'σ';
+  const zone = z => z < -2 ? ['極度超跌', 'var(--dn)'] : z < -1.5 ? ['深度調整區', 'var(--dn)']
+                  : z > 2 ? ['極度過熱', 'var(--up)'] : z > 1.5 ? ['過熱區', 'var(--up)'] : ['正常區間', 'var(--text)'];
+  const [zl, zc] = zone(now.z);
+  const ym = m => m.slice(0, 4) + '/' + m.slice(5, 7);
+
+  // ── now card ──
+  const cell = (lbl, val, sub, color) =>
+    `<div style="display:flex;flex-direction:column;gap:2px;min-width:110px">` +
+    `<div style="font-size:11px;color:var(--muted)">${lbl}</div>` +
+    `<div style="font-size:17px;font-weight:600;color:${color || 'var(--text)'}">${val}</div>` +
+    (sub ? `<div style="font-size:11px;color:var(--muted)">${sub}</div>` : '') + `</div>`;
+  document.getElementById('rs-now').innerHTML =
+    `<div style="font-size:12px;color:var(--muted);margin-bottom:8px">現況 · ${ym(now.m)} 月收市</div>` +
+    `<div style="display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start">` +
+    cell('恒指', fmtN(now.c)) +
+    cell('10年趨勢線', fmtN(now.line), `趨勢 ${pct(now.slopeYr)}/年`) +
+    cell('偏離', zs(now.z), zl, zc) +
+    cell('深度調整區 (−1.5σ)', fmtN(now.band(-1.5)), `−2σ ${fmtN(now.band(-2))}`, 'var(--dn)') +
+    cell('過熱區 (+1.5σ)', fmtN(now.band(1.5)), `+2σ ${fmtN(now.band(2))}`, 'var(--up)') +
+    `</div>` +
+    // [Fix 47] staged entry levels (today's −1.5σ … −3σ) with distance from the latest close
+    `<div style="margin-top:12px;padding-top:10px;border-top:0.5px solid var(--border)">` +
+    `<div style="font-size:11px;color:var(--muted);margin-bottom:6px">分段入市參考 · 距現價</div>` +
+    `<div style="display:flex;gap:8px 22px;flex-wrap:wrap">` +
+    [-1.5, -2, -2.5, -3].map(k => {
+      const v = now.band(k);
+      return `<div style="white-space:nowrap;font-size:13px"><span style="color:var(--muted)">${k}σ</span> ` +
+             `<b style="color:var(--dn)">${fmtN(v)}</b> <span style="color:var(--muted)">(${pct((v / now.c - 1) * 100)})</span></div>`;
+    }).join('') + `</div></div>`;
+
+  // ── back-test table ──
+  const buckets = [[-99, -2, '< −2σ'], [-2, -1.5, '−2σ ~ −1.5σ'], [-1.5, -1, '−1.5σ ~ −1σ'], [-1, 1, '−1σ ~ +1σ'],
+                   [1, 1.5, '+1σ ~ +1.5σ'], [1.5, 2, '+1.5σ ~ +2σ'], [2, 99, '> +2σ']];
+  const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  const th = t => `<th style="text-align:right;padding:6px 10px;font-weight:500;color:var(--muted);white-space:nowrap">${t}</th>`;
+  const td = (t, c, left) => `<td style="text-align:${left ? 'left' : 'right'};padding:6px 10px;white-space:nowrap;${c ? 'color:' + c : ''}">${t}</td>`;
+  const col = v => v == null ? '' : v >= 0 ? 'var(--up)' : 'var(--dn)';
+  const cellP = v => v == null ? '—' : pct(v);
+  const allF12 = rows.map(r => r.f12).filter(v => v != null);
+  let bt = `<table style="border-collapse:collapse;font-size:12px;width:100%"><thead><tr style="border-bottom:1px solid var(--border)">` +
+    `<th style="text-align:left;padding:6px 10px;font-weight:500;color:var(--muted)">偏離</th>` +
+    th('月數') + th('之後6個月') + th('之後12個月') + th('之後24個月') + th('12個月後較高') + `</tr></thead><tbody>`;
+  buckets.forEach(([lo, hi, lbl]) => {
+    const S = rows.filter(r => r.z >= lo && r.z < hi);
+    const g = h => S.map(r => r['f' + h]).filter(v => v != null);
+    const a6 = avg(g(6)), a12 = avg(g(12)), a24 = avg(g(24));
+    const up = g(12).length ? Math.round(g(12).filter(v => v > 0).length / g(12).length * 100) + '%' : '—';
+    const hl = (lo >= 1.5 || hi <= -1.5) ? 'background:var(--bg);' : '';
+    bt += `<tr style="${hl}border-bottom:0.5px solid var(--border)">` + td(lbl, null, true) + td(S.length) +
+          td(cellP(a6), col(a6)) + td(cellP(a12), col(a12)) + td(cellP(a24), col(a24)) + td(up) + `</tr>`;
+  });
+  bt += `<tr>` + td('全部', 'var(--muted)', true) + td(rows.length, 'var(--muted)') + td('') +
+        td(cellP(avg(allF12)), 'var(--muted)') + td('') +
+        td(Math.round(allF12.filter(v => v > 0).length / allF12.length * 100) + '%', 'var(--muted)') + `</tr></tbody></table>`;
+  document.getElementById('rs-backtest').innerHTML = bt;
+
+  // ── episodes: consecutive months beyond ±1.5σ (gaps ≤ 2 months merged) ──
+  const eps = [];
+  rows.forEach((r, k) => {
+    const side = r.z <= -1.5 ? -1 : r.z >= 1.5 ? 1 : 0;
+    if (!side) return;
+    const e = eps[eps.length - 1];
+    if (e && e.side === side && k - e.lastK <= 3) { e.lastK = k; e.to = r; if (side * r.z > side * e.ext.z) e.ext = r; }
+    else eps.push({ side, from: r, to: r, ext: r, lastK: k });
+  });
+  let et = `<table style="border-collapse:collapse;font-size:12px;width:100%"><thead><tr style="border-bottom:1px solid var(--border)">` +
+    `<th style="text-align:left;padding:6px 10px;font-weight:500;color:var(--muted)">類別</th>` +
+    th('期間') + th('首次觸及') + th('首觸後12個月') + th('最極端') + th('極端後12個月') + `</tr></thead><tbody>`;
+  eps.slice().reverse().forEach(e => {
+    const lbl = e.side < 0 ? ['深度調整', 'var(--dn)'] : ['過熱', 'var(--up)'];
+    et += `<tr style="border-bottom:0.5px solid var(--border)">` + td(lbl[0], lbl[1], true) +
+      td(e.from.m === e.to.m ? ym(e.from.m) : `${ym(e.from.m)} – ${ym(e.to.m)}`) +
+      td(`${fmtN(e.from.c)} (${zs(e.from.z)})`) + td(cellP(e.from.f12), col(e.from.f12)) +
+      td(`${ym(e.ext.m)} ${fmtN(e.ext.c)} (${zs(e.ext.z)})`) + td(cellP(e.ext.f12), col(e.ext.f12)) + `</tr>`;
+  });
+  et += `</tbody></table>`;
+  document.getElementById('rs-episodes').innerHTML = et;
+
+  document.getElementById('rs-note').innerHTML =
+    `回測期 ${ym(rows[0].m)} – ${ym(now.m)}，共 ${rows.length} 個月（每月重疊計算，只作參考）。` +
+    `深度調整區之後平均回報較高，但進入該區後恒指往往仍會再跌一段時間（例如 1997–98、2022），` +
+    `較適合以1–2年角度分段部署（−2.5σ 至 −3σ 約為過往嚴重熊市見底的深度），而非捕捉最低點。趨勢線本身亦會隨時間改變方向。不構成投資建議。`;
+
+  // ── chart ──
+  const canvas = document.getElementById('rsTrendCanvas');
+  if (rsChartInst) rsChartInst.destroy();
+  const isDark = pageIsDark();
+  const txt  = isDark ? 'rgba(255,255,255,0.85)' : '#222';
+  const tick = isDark ? 'rgba(255,255,255,0.5)' : '#666';
+  const grid = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)';
+  const P = '#534AB7';
+  const css = getComputedStyle(document.documentElement);
+  const UP = css.getPropertyValue('--up').trim() || '#d93025', DN = css.getPropertyValue('--dn').trim() || '#1a7a3c';
+  const labels = rows.map(r => r.m);
+  const band = k => rows.map(r => +r.band(k).toFixed(0));
+  const narrow = canvas.parentElement.clientWidth < 500;
+  rsChartInst = new Chart(canvas, {
+    type: 'line',
+    data: { labels, datasets: [
+      { label: '恒指', data: rows.map(r => r.c), borderColor: txt, borderWidth: 1.5, order: 0,
+        pointRadius: rows.map(r => Math.abs(r.z) >= 1.5 ? (narrow ? 1.8 : 2.5) : 0),
+        pointBackgroundColor: rows.map(r => r.z <= -1.5 ? DN : UP), pointBorderWidth: 0, pointHoverRadius: 3 },
+      { label: '趨勢線', data: rows.map(r => +r.line.toFixed(0)), borderColor: P, borderWidth: 1.6, pointRadius: 0, order: 1 },
+      { label: '+2σ', data: band(2), borderColor: P, borderWidth: 1, borderDash: [5, 4], pointRadius: 0, order: 2 },
+      { label: '+1.5σ', data: band(1.5), borderColor: P, borderWidth: 1, borderDash: [1.5, 3], pointRadius: 0, order: 2,
+        fill: '-1', backgroundColor: isDark ? 'rgba(226,75,74,0.10)' : 'rgba(217,48,37,0.06)' },
+      { label: '−1.5σ', data: band(-1.5), borderColor: P, borderWidth: 1, borderDash: [1.5, 3], pointRadius: 0, order: 2 },
+      { label: '−2σ', data: band(-2), borderColor: P, borderWidth: 1, borderDash: [5, 4], pointRadius: 0, order: 2,
+        fill: '-1', backgroundColor: isDark ? 'rgba(60,170,100,0.12)' : 'rgba(26,122,60,0.07)' },
+    ]},
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: 'index', intersect: false },
+      layout: { padding: { top: 6 } },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          filter: it => it.datasetIndex <= 1,
+          callbacks: {
+            title: it => it.length ? ym(labels[it[0].dataIndex]) : '',
+            label: it => it.datasetIndex === 0 ? `恒指 ${fmtN(it.raw)}` : `趨勢線 ${fmtN(it.raw)}`,
+            afterBody: it => {
+              if (!it.length) return [];
+              const r = rows[it[0].dataIndex];
+              const out = [`偏離 ${zs(r.z)} · ${zone(r.z)[0]}`, `−1.5σ ${fmtN(r.band(-1.5))} · +1.5σ ${fmtN(r.band(1.5))}`];
+              if (r.f12 != null) out.push(`之後12個月 ${pct(r.f12)}`);
+              return out;
+            }
+          }
+        }
+      },
+      scales: {
+        x: { ticks: { color: tick, font: { size: 10 }, maxRotation: 0, autoSkip: false,
+                      callback: (v, i) => { const m = labels[i], y = +m.slice(0, 4);
+                        return m.slice(5) === '01' && y % (narrow ? 5 : 2) === 0 ? String(y) : ''; } },
+             grid: { display: false } },
+        y: { type: 'logarithmic', ticks: { color: tick, font: { size: 10 },
+               callback: v => [5000, 10000, 15000, 20000, 30000, 40000, 50000].includes(Math.round(v)) ? (v / 1000) + 'k' : '' },
+             grid: { color: grid } }
+      }
+    }
+  });
+}
+
+async function initResearchPanel() {
+  if (!hsiData) {
+    const ok = await loadHsiData();
+    if (!ok || !hsiData) { const l = document.getElementById('rs-loading'); if (l) l.textContent = '數據尚未生成'; return; }
+  }
+  document.getElementById('rs-loading').style.display = 'none';
+  document.getElementById('rs-content').style.display = '';
+  renderResearchPanel();
 }
 
 async function initHsiPanel() {
