@@ -395,6 +395,9 @@ FIX LOG
   Location: computeHsiMonthly(), renderHsiMonthlyVol(), call at end of renderHsiPanel()
             setTimeout; #hsiMonthVolCanvas / #hsi-mvol-stats markup; .hsi-mvol-wrap CSS.
 
+[Fix 48 — 2026-12-13] 歷史數據研究: removed the intro sentence about how the trend line is
+  drawn; kept the zone definitions (−1.5σ 深度調整區 / +1.5σ 過熱區).
+
 [Fix 47 — 2026-12-13] 歷史數據研究 現況 card: new 分段入市參考 line — today's −1.5σ, −2σ,
   −2.5σ and −3σ levels with % from the latest close. Note text mentions that −2.5σ to −3σ is
   about the depth where past severe bear markets bottomed.
@@ -2196,7 +2199,6 @@ tbody td { padding: 9px 12px; vertical-align: middle; }
       <span style="font-size:12px;color:var(--muted)">每月收市 · 10年趨勢線</span>
     </div>
     <div style="font-size:12px;color:var(--muted);line-height:1.7;margin-bottom:12px">
-      每個月只用當時之前10年的數據畫趨勢線（不含後見之明），量度恒指偏離趨勢線多少個標準差 (σ)。
       低於 −1.5σ 屬深度調整區，高於 +1.5σ 屬過熱區。
     </div>
     <div class="sum-card" id="rs-now" style="border-left:3px solid #534AB7"></div>
