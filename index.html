@@ -395,6 +395,14 @@ FIX LOG
   Location: computeHsiMonthly(), renderHsiMonthlyVol(), call at end of renderHsiPanel()
             setTimeout; #hsiMonthVolCanvas / #hsi-mvol-stats markup; .hsi-mvol-wrap CSS.
 
+[Fix 49 — 2026-12-15] 歷史數據研究: new 斐波那契回調 section. Peak = highest weekly high of the
+  last 3 years; trough = lowest weekly low in the 3 years before the peak. Card: trough, peak,
+  current retracement % and deepest so far, next support / resistance level; gauge; table of
+  23.6 / 38.2 / 50 / 61.8 / 78.6% levels with distance from the close and first date reached;
+  chart of weekly closes since the trough with the level lines and today's 10-year trend
+  line; σ column (vs the 10-year line); 歷次大型回調 table of past major peaks (≥20% fall) with
+  rally low, bottom, drop, share of the rally given back and σ at the bottom.
+
 [Fix 48 — 2026-12-13] 歷史數據研究: removed the intro sentence about how the trend line is
   drawn; kept the zone definitions (−1.5σ 深度調整區 / +1.5σ 過熱區).
 
@@ -2219,6 +2227,17 @@ tbody td { padding: 9px 12px; vertical-align: middle; }
     <div id="rs-episodes" style="overflow-x:auto;margin-top:8px"></div>
 
     <div id="rs-note" style="font-size:11px;color:var(--muted);margin-top:14px;line-height:1.8"></div>
+
+    <!-- [Fix 49] Fibonacci retracement -->
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:36px;margin-bottom:10px">
+      <span style="font-size:18px;font-weight:700;color:var(--text)">斐波那契回調</span>
+      <span style="font-size:12px;color:var(--muted)">上一個低位 → 高位 · 每週最高 / 最低</span>
+    </div>
+    <div class="sum-card" id="rs-fib-card" style="border-left:3px solid #534AB7"></div>
+    <div style="position:relative;height:320px;margin-top:16px"><canvas id="rsFibCanvas" role="img" aria-label="HSI weekly close since the swing low with Fibonacci retracement levels">HSI Fibonacci retracement chart.</canvas></div>
+    <div style="font-size:15px;font-weight:700;color:var(--text);margin-top:28px">歷次大型回調</div>
+    <div id="rs-fib-hist" style="overflow-x:auto;margin-top:8px"></div>
+    <div id="rs-fib-note" style="font-size:11px;color:var(--muted);margin-top:10px;line-height:1.8"></div>
   </div>
 </div><!-- /panel-research -->
 
@@ -8193,6 +8212,228 @@ function renderResearchPanel() {
   });
 }
 
+// ── [Fix 49] Fibonacci retracement ──────────────────────────────────────────
+// Peak  = highest weekly high in the last 3 years (156 weeks).
+// Trough = lowest weekly low in the 3 years before the peak (start of the rally).
+// Retracement = (peak − price) ÷ (peak − trough).
+const FIB_LEVELS = [0.236, 0.382, 0.5, 0.618, 0.786];
+let rsFibChartInst = null;
+
+function computeHsiFib(weekly) {
+  const ds = Object.keys(weekly).sort().filter(d => {
+    const r = weekly[d]; return r && r.h > 0 && r.l > 0 && r.c > 0;
+  });
+  if (ds.length < 160) return null;
+  const n = ds.length, W = 156;
+  let pk = n - W;
+  for (let i = n - W; i < n; i++) if (weekly[ds[i]].h > weekly[ds[pk]].h) pk = i;
+  let tr = Math.max(0, pk - W);
+  for (let i = Math.max(0, pk - W); i < pk; i++) if (weekly[ds[i]].l < weekly[ds[tr]].l) tr = i;
+  const P = weekly[ds[pk]].h, T = weekly[ds[tr]].l, R = P - T, C = weekly[ds[n - 1]].c;
+  let lo = pk;
+  for (let i = pk; i < n; i++) if (weekly[ds[i]].l < weekly[ds[lo]].l) lo = i;
+  const levels = FIB_LEVELS.map(f => {
+    const v = P - f * R;
+    let hit = null;
+    for (let i = pk + 1; i < n; i++) if (weekly[ds[i]].l <= v) { hit = ds[i]; break; }
+    return { f, v, hit };
+  });
+  return { ds, tr, pk, lo, T, P, C, R, last: ds[n - 1],
+           now: (P - C) / R, deepest: (P - weekly[ds[lo]].l) / R, lowV: weekly[ds[lo]].l, levels };
+}
+
+// Past major peaks: highest weekly high within ±2 years, followed by a fall of ≥ 20% within
+// 3 years. Rally low = lowest low in the 3 years before (same rule as above). Bottom = lowest
+// low after the peak, before the index got back above it (max 5 years).
+function computeHsiFibHistory(weekly, beforeDate) {
+  const ds = Object.keys(weekly).sort().filter(d => {
+    const r = weekly[d]; return r && r.h > 0 && r.l > 0 && r.c > 0;
+  });
+  const n = ds.length, H = ds.map(d => weekly[d].h), L = ds.map(d => weekly[d].l), out = [];
+  for (let i = 156; i < n; i++) {
+    if (ds[i] >= beforeDate) break;
+    let isMax = true;
+    for (let k = Math.max(0, i - 104); k <= Math.min(n - 1, i + 104); k++) if (H[k] > H[i]) { isMax = false; break; }
+    if (!isMax) continue;
+    let minAfter = Infinity;
+    for (let k = i; k <= Math.min(n - 1, i + 156); k++) minAfter = Math.min(minAfter, L[k]);
+    if (minAfter / H[i] - 1 > -0.2) continue;
+    let tr = i - 156;
+    for (let k = i - 156; k < i; k++) if (L[k] < L[tr]) tr = k;
+    let j = i + 1;
+    while (j < n && H[j] <= H[i] && j < i + 260) j++;
+    let bt = i + 1;
+    for (let k = i + 1; k < j; k++) if (L[k] < L[bt]) bt = k;
+    out.push({ pk: ds[i], P: H[i], tr: ds[tr], T: L[tr], bt: ds[bt], B: L[bt],
+               drop: (L[bt] / H[i] - 1) * 100, ret: (H[i] - L[bt]) / (H[i] - L[tr]) });
+  }
+  return out;
+}
+
+function renderResearchFib() {
+  const f = computeHsiFib(hsiData.weekly);
+  const card = document.getElementById('rs-fib-card');
+  if (!f || !card) return;
+  const fmtN = v => Math.round(v).toLocaleString();
+  const pct  = v => (v >= 0 ? '+' : '') + v.toFixed(1) + '%';
+  const dmy  = d => d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(2, 4);
+  const fri  = d => new Date(Date.parse(d + 'T00:00:00Z') + 4 * 864e5).toISOString().slice(0, 10);
+  const P = '#534AB7';
+  // [Fix 49] σ vs the 10-year trend line (same line as 恒指長期趨勢線)
+  const lt = computeHsiLongTrend(hsiData.weekly);
+  const ltNow = lt.length ? lt[lt.length - 1] : null;
+  const sig = v => ltNow ? Math.log(v / ltNow.line) / ltNow.sd : null;
+  const sigTxt = z => z == null ? '—' : (z >= 0 ? '+' : '') + z.toFixed(2) + 'σ';
+  const sigZone = z => z == null ? '' : z <= -1.5 ? '深度調整' : z >= 1.5 ? '過熱' : '正常';
+  const sigCol = z => z == null ? null : z <= -1.5 ? 'var(--dn)' : z >= 1.5 ? 'var(--up)' : null;
+
+  // next levels above / below
+  const below = f.levels.filter(l => l.v < f.C), above = f.levels.filter(l => l.v >= f.C);
+  const sup = below.length ? below[0] : null, res = above.length ? above[above.length - 1] : null;
+
+  const cell = (lbl, val, sub, color) =>
+    `<div style="display:flex;flex-direction:column;gap:2px;min-width:110px">` +
+    `<div style="font-size:11px;color:var(--muted)">${lbl}</div>` +
+    `<div style="font-size:17px;font-weight:600;color:${color || 'var(--text)'}">${val}</div>` +
+    (sub ? `<div style="font-size:11px;color:var(--muted)">${sub}</div>` : '') + `</div>`;
+
+  // gauge 0% (peak) → 100% (trough)
+  const gx = v => Math.max(0, Math.min(100, v * 100));
+  const gauge =
+    `<div style="position:relative;height:46px;margin:18px 4px 6px">` +
+      `<div style="position:absolute;left:0;right:0;top:14px;height:8px;border-radius:4px;background:var(--bg);border:0.5px solid var(--border)"></div>` +
+      `<div style="position:absolute;left:0;top:14px;height:8px;border-radius:4px;width:${gx(f.now)}%;background:rgba(83,74,183,0.35)"></div>` +
+      FIB_LEVELS.map(l => `<div style="position:absolute;left:${l * 100}%;top:10px;height:16px;border-left:1px dashed ${P}"></div>` +
+        `<div style="position:absolute;left:${l * 100}%;top:30px;transform:translateX(-50%);font-size:10px;color:var(--muted);white-space:nowrap">${(l * 100).toFixed(1).replace('.0', '')}%</div>`).join('') +
+      `<div style="position:absolute;left:${gx(f.now)}%;top:6px;width:12px;height:12px;margin-left:-6px;margin-top:2px;border-radius:50%;background:${P};border:2px solid #fff;box-shadow:0 0 0 1px ${P}"></div>` +
+      `<div style="position:absolute;left:0;top:-4px;font-size:10px;color:var(--muted)">高位</div>` +
+      `<div style="position:absolute;right:0;top:-4px;font-size:10px;color:var(--muted)">低位</div>` +
+    `</div>`;
+
+  const th = t => `<th style="text-align:right;padding:6px 10px;font-weight:500;color:var(--muted);white-space:nowrap">${t}</th>`;
+  const td = (t, c, left, extra) => `<td style="text-align:${left ? 'left' : 'right'};padding:6px 10px;white-space:nowrap;${c ? 'color:' + c + ';' : ''}${extra || ''}">${t}</td>`;
+  const rows = f.levels.map(l => {
+    const isNext = (sup && l === sup) || (res && l === res);
+    const d = (l.v / f.C - 1) * 100;
+    return `<tr style="border-bottom:0.5px solid var(--border);${isNext ? 'background:var(--bg);' : ''}">` +
+      td(`${(l.f * 100).toFixed(1)}%`, null, true, isNext ? 'font-weight:600' : '') +
+      td(fmtN(l.v), null, false, 'font-weight:600') +
+      td(pct(d), d >= 0 ? 'var(--up)' : 'var(--dn)') +
+      td(`${sigTxt(sig(l.v))} ${sigZone(sig(l.v))}`, sigCol(sig(l.v))) +
+      td(l.hit ? `已觸及 ${dmy(fri(l.hit))}` : '未觸及', l.hit ? 'var(--muted)' : null) + `</tr>`;
+  }).join('');
+
+  card.innerHTML =
+    `<div style="font-size:12px;color:var(--muted);margin-bottom:8px">以 ${dmy(fri(f.last))} 週收市計</div>` +
+    `<div style="display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start">` +
+    cell('低位', fmtN(f.T), dmy(fri(f.ds[f.tr]))) +
+    cell('高位', fmtN(f.P), `${dmy(fri(f.ds[f.pk]))} · 升 ${pct((f.P / f.T - 1) * 100)}`) +
+    cell('現價', fmtN(f.C), `較高位 ${pct((f.C / f.P - 1) * 100)}`) +
+    cell('已回調', (f.now * 100).toFixed(1) + '%', `最深 ${(f.deepest * 100).toFixed(1)}% (${fmtN(f.lowV)})`, P) +
+    (sup ? cell('下一支持', fmtN(sup.v), `${(sup.f * 100).toFixed(1)}% · ${pct((sup.v / f.C - 1) * 100)}`, 'var(--dn)') : '') +
+    (res ? cell('上方阻力', fmtN(res.v), `${(res.f * 100).toFixed(1)}% · ${pct((res.v / f.C - 1) * 100)}`, 'var(--up)') : '') +
+    `</div>` + gauge +
+    `<div style="overflow-x:auto;margin-top:10px"><table style="border-collapse:collapse;font-size:12px;width:100%">` +
+    `<thead><tr style="border-bottom:1px solid var(--border)">` +
+    `<th style="text-align:left;padding:6px 10px;font-weight:500;color:var(--muted)">回調</th>` +
+    th('恒指') + th('距現價') + th('10年趨勢σ') + th('狀態') + `</tr></thead><tbody>${rows}</tbody></table></div>`;
+
+  const hist = computeHsiFibHistory(hsiData.weekly, f.ds[f.pk]);
+  const ym = d => d.slice(5, 7) + '/' + d.slice(0, 4);
+  const ltBy = {}; lt.forEach(r => { ltBy[r.m] = r; });
+  const sigAt = (d, v) => { const r = ltBy[fri(d).slice(0, 7)]; return r ? Math.log(v / r.line) / r.sd : null; };
+  let ht = `<table style="border-collapse:collapse;font-size:12px;width:100%"><thead><tr style="border-bottom:1px solid var(--border)">` +
+    `<th style="text-align:left;padding:6px 10px;font-weight:500;color:var(--muted)">高位</th>` +
+    th('升浪低位') + th('見底') + th('跌幅') + th('回吐升幅') + th('見底σ') + `</tr></thead><tbody>`;
+  hist.slice().reverse().forEach(h => {
+    const z = sigAt(h.bt, h.B), near = h.ret < 0.7;
+    ht += `<tr style="border-bottom:0.5px solid var(--border)">` +
+      td(`${ym(fri(h.pk))} ${fmtN(h.P)}`, null, true) + td(`${ym(fri(h.tr))} ${fmtN(h.T)}`) +
+      td(`${ym(fri(h.bt))} ${fmtN(h.B)}`) + td(pct(h.drop), 'var(--dn)') +
+      td(`${Math.round(h.ret * 100)}%`, null, false, near ? '' : 'font-weight:600') +
+      td(z == null ? '—' : sigTxt(z), sigCol(z)) + `</tr>`;
+  });
+  const nMild = hist.filter(h => h.ret < 0.7).length;
+  const deep = hist.filter(h => h.ret >= 0.7).map(h => h.ret * 100);
+  ht += `</tbody></table>` +
+    `<div style="font-size:12px;color:var(--text);margin-top:10px;line-height:1.8">` +
+    (!hist.length ? '暫無符合條件的大型回調。' :
+      `${hist.length} 次大型回調中，${nMild} 次在約 61.8% 附近或之前見底` +
+      (deep.length ? `；其餘 ${deep.length} 次回吐升幅 ${Math.round(Math.min(...deep))}%–${Math.round(Math.max(...deep))}%` : '') +
+      `。斐波那契水平多數只帶來短暫反彈，見底時大多已跌入 −1.5σ 以下的深度調整區。`) + `</div>`;
+  document.getElementById('rs-fib-hist').innerHTML = ht;
+
+  document.getElementById('rs-fib-note').innerHTML =
+    `高位為近3年最高的一週，低位為高位之前3年內最低的一週；若日後創新高，各回調水平會隨之改變。` +
+    `回調水平的 σ 以最新10年趨勢線計，見底σ 以當時的10年趨勢線計。大型回調 = 高位前後2年內最高、其後3年內跌逾20%；見底 = 重上高位前的最低一週（事後才知道）。` +
+    `回調水平只供參考，並非已驗證的轉向點。不構成投資建議。`;
+
+  // chart: weekly close from 8 weeks before the trough, with level lines
+  const canvas = document.getElementById('rsFibCanvas');
+  if (rsFibChartInst) rsFibChartInst.destroy();
+  const isDark = pageIsDark();
+  const txt  = isDark ? 'rgba(255,255,255,0.85)' : '#222';
+  const tick = isDark ? 'rgba(255,255,255,0.5)' : '#666';
+  const grid = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)';
+  const i0 = Math.max(0, f.tr - 8), sub = f.ds.slice(i0);
+  const W = hsiData.weekly;
+  const lines = [{ f: 0, v: f.P }, ...f.levels, { f: 1, v: f.T }];
+  const trendV = ltNow ? ltNow.line : null;
+  const narrowFib = canvas.parentElement.clientWidth < 500;
+  const fibLinePlugin = {
+    id: 'fibLines',
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea, scales: { y } } = chart;
+      ctx.save();
+      ctx.font = '10px sans-serif'; ctx.textAlign = 'left';   // labels in the right margin, clear of the line
+      lines.forEach(l => {
+        const yy = y.getPixelForValue(l.v);
+        if (yy < chartArea.top - 1 || yy > chartArea.bottom + 1) return;
+        ctx.strokeStyle = P; ctx.globalAlpha = (l.f === 0 || l.f === 1) ? 0.9 : 0.55;
+        ctx.setLineDash(l.f === 0 || l.f === 1 ? [] : [4, 4]); ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(chartArea.left, yy); ctx.lineTo(chartArea.right, yy); ctx.stroke();
+        ctx.globalAlpha = 1; ctx.fillStyle = P;
+        const lbl = `${(l.f * 100).toFixed(1).replace('.0', '')}%`;
+        ctx.fillText(narrowFib ? lbl : `${lbl}  ${fmtN(l.v)}`, chartArea.right + 6, yy + 3);
+      });
+      if (trendV) {                                   // 10-year trend line (today's value)
+        const yy = y.getPixelForValue(trendV);
+        ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.4)';
+        ctx.setLineDash([]); ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(chartArea.left, yy); ctx.lineTo(chartArea.right, yy); ctx.stroke();
+        ctx.fillStyle = isDark ? 'rgba(255,255,255,0.6)' : '#555'; ctx.textAlign = 'left';
+        ctx.fillText(narrowFib ? '10年趨勢' : `10年趨勢 ${fmtN(trendV)}`, chartArea.left + 4, yy - 5);
+      }
+      ctx.restore();
+    }
+  };
+  rsFibChartInst = new Chart(canvas, {
+    type: 'line',
+    data: { labels: sub, datasets: [
+      { label: '恒指', data: sub.map(d => W[d].c), borderColor: txt, borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 3 },
+    ]},
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: 'index', intersect: false },
+      layout: { padding: { top: 8, right: narrowFib ? 40 : 96 } },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: {
+          title: it => it.length ? dmy(fri(sub[it[0].dataIndex])) : '',
+          label: it => `恒指 ${fmtN(it.raw)} · 回調 ${((f.P - it.raw) / f.R * 100).toFixed(1)}%`
+        } }
+      },
+      scales: {
+        x: { ticks: { color: tick, font: { size: 10 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 6,
+                      callback: (v, i) => dmy(fri(sub[i])) }, grid: { display: false } },
+        y: { suggestedMin: f.T * 0.97, suggestedMax: f.P * 1.02,
+             ticks: { color: tick, font: { size: 10 }, callback: v => (v / 1000) + 'k' }, grid: { color: grid } }
+      }
+    },
+    plugins: [fibLinePlugin]
+  });
+}
+
 async function initResearchPanel() {
   if (!hsiData) {
     const ok = await loadHsiData();
@@ -8201,6 +8442,7 @@ async function initResearchPanel() {
   document.getElementById('rs-loading').style.display = 'none';
   document.getElementById('rs-content').style.display = '';
   renderResearchPanel();
+  renderResearchFib();
 }
 
 async function initHsiPanel() {
